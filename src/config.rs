@@ -72,20 +72,32 @@ pub enum WidgetKind {
     Number,
     /// Lista wentylatorow i AIO z animowanymi wirnikami (tylko dla metryki `FanSpeed`).
     Fans,
+    /// Kompaktowy pasek: wszystkie wartosci w jednym wierszu (wyglad w `StripStyle`).
+    Strip,
 }
 
 impl WidgetKind {
-    pub const ALL: [WidgetKind; 5] = [
+    pub const ALL: [WidgetKind; 6] = [
         WidgetKind::Graph,
         WidgetKind::Gauge,
         WidgetKind::Bar,
         WidgetKind::Number,
         WidgetKind::Fans,
+        WidgetKind::Strip,
     ];
 
-    /// Czy typ karty pasuje do metryki: wentylatory maja wlasny typ i nie pasuja do innych.
+    /// Czy typ karty pasuje do metryki: wentylatory maja wlasny typ i nie pasuja do innych,
+    /// pasek kompaktowy pasuje do kazdej metryki.
     pub fn fits(self, metric: Metric) -> bool {
-        (self == WidgetKind::Fans) == (metric == Metric::FanSpeed)
+        self == WidgetKind::Strip || (self == WidgetKind::Fans) == (metric == Metric::FanSpeed)
+    }
+
+    /// Najmniejszy rozmiar karty - pasek kompaktowy jest duzo nizszy niz pozostale karty.
+    pub fn min_size(self) -> [f32; 2] {
+        match self {
+            WidgetKind::Strip => [60.0, strip_height(STRIP_FONT_RANGE.0)],
+            _ => MIN_WIDGET_SIZE,
+        }
     }
 
     /// Typy kart dostepne dla metryki.
@@ -100,6 +112,7 @@ impl WidgetKind {
             WidgetKind::Bar => tr("Pasek", "Bar"),
             WidgetKind::Number => tr("Liczba", "Number"),
             WidgetKind::Fans => tr("Wentylatory", "Fans"),
+            WidgetKind::Strip => tr("Kompaktowy", "Compact"),
         }
     }
 
@@ -111,6 +124,7 @@ impl WidgetKind {
     /// Domyslny rozmiar przy skali tekstu `ts`. Kazdy wymiar = czesc stala (marginesy, wykres)
     /// plus czesc zajeta tekstem, ktora rosnie z czcionka. Przy `ts` = 1:
     /// Wykres 200x92, Wskaznik 112x112, Pasek 200x80, Liczba 132x92.
+    /// Pasek kompaktowy ma wlasny rozmiar czcionki (`StripStyle`), wiec nie rosnie z `ts`.
     pub fn default_size_at(self, ts: f32) -> [f32; 2] {
         // (stala szer., tekst szer., stala wys., tekst wys.)
         let (fw, tw, fh, th) = match self {
@@ -123,6 +137,7 @@ impl WidgetKind {
             WidgetKind::Number => (16.0, 116.0, 16.0, 76.0),
             // Naglowek + kilka wierszy wentylatorow (karta dopasowuje wiersze do wysokosci).
             WidgetKind::Fans => (16.0, 184.0, 16.0, 104.0),
+            WidgetKind::Strip => return [260.0, strip_height(StripStyle::default().font_size)],
         };
         [fw + tw * ts, fh + th * ts]
     }
@@ -269,6 +284,46 @@ impl WidgetFooter {
     }
 }
 
+/// Zakres rozmiaru czcionki paska kompaktowego (pt).
+pub const STRIP_FONT_RANGE: (f32, f32) = (9.0, 40.0);
+/// Wysokosc paska kompaktowego jako wielokrotnosc czcionki (tekst + marginesy).
+const STRIP_HEIGHT_PER_PT: f32 = 1.7;
+/// Pasek kompaktowy miesci wiecej dodatkowych metryk niz zwykla karta.
+pub const MAX_STRIP_EXTRA_METRICS: usize = 6;
+
+/// Wysokosc paska kompaktowego dla czcionki `font_size`.
+pub fn strip_height(font_size: f32) -> f32 {
+    (font_size * STRIP_HEIGHT_PER_PT).round()
+}
+
+/// Czcionka pasujaca do wysokosci paska (odwrotnosc `strip_height`) - zmiana rozmiaru myszka.
+pub fn strip_font_for_height(height: f32) -> f32 {
+    (height / STRIP_HEIGHT_PER_PT).round().clamp(STRIP_FONT_RANGE.0, STRIP_FONT_RANGE.1)
+}
+
+/// Wyglad paska kompaktowego (`WidgetKind::Strip`). Kolor i krycie tla oraz kolor tytulu
+/// (akcent) sa wspolne z kartami.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct StripStyle {
+    /// Rozmiar czcionki wartosci (pt); wysokosc paska wynika z niego.
+    pub font_size: f32,
+    /// Etykiety dodatkowych metryk (np. "GPU TEMP") przed wartoscia.
+    pub show_labels: bool,
+    /// Min i max metryki glownej z historii (strzalki w dol / w gore).
+    pub show_min_max: bool,
+    /// Pionowe kreski miedzy wartosciami.
+    pub separators: bool,
+    /// Maly wykres historii metryki glownej na koncu paska.
+    pub sparkline: bool,
+}
+
+impl Default for StripStyle {
+    fn default() -> Self {
+        Self { font_size: 16.0, show_labels: true, show_min_max: false, separators: true, sparkline: false }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PanelTheme {
@@ -311,6 +366,8 @@ pub struct WidgetConfig {
     pub hidden_fans: Vec<String>,
     /// Karta "Wentylatory": wlasne nazwy wentylatorow (id -> nazwa), np. "Pompa AIO" dla kanalu plyty.
     pub fan_labels: std::collections::BTreeMap<String, String>,
+    /// Wyglad paska kompaktowego (uzywany tylko przez `WidgetKind::Strip`).
+    pub strip: StripStyle,
 }
 
 impl Default for WidgetConfig {
@@ -343,6 +400,7 @@ impl WidgetConfig {
             show_title: true,
             hidden_fans: Vec::new(),
             fan_labels: std::collections::BTreeMap::new(),
+            strip: StripStyle::default(),
         }
     }
 
@@ -395,11 +453,16 @@ impl WidgetConfig {
         let before = self.extra_rows_height();
         change(&mut self.extra);
         let after = self.extra_rows_height();
-        self.size[1] = (self.size[1] + after - before).max(MIN_WIDGET_SIZE[1]);
+        self.size[1] = (self.size[1] + after - before).max(self.kind.min_size()[1]);
+    }
+
+    /// Ile dodatkowych metryk miesci karta tego typu.
+    pub fn max_extras(&self) -> usize {
+        if self.kind == WidgetKind::Strip { MAX_STRIP_EXTRA_METRICS } else { MAX_EXTRA_METRICS }
     }
 
     pub fn add_extra(&mut self, metric: Metric, chart: ExtraChart) {
-        if self.accepts_extra(metric) && !self.has_extra(metric) && self.extra.len() < MAX_EXTRA_METRICS {
+        if self.accepts_extra(metric) && !self.has_extra(metric) && self.extra.len() < self.max_extras() {
             self.edit_extras(|extra| extra.push(ExtraMetric { metric, chart }));
         }
     }
@@ -419,20 +482,38 @@ impl WidgetConfig {
     }
 
     /// Zmiana typu karty: nowy domyslny rozmiar + miejsce na dodatki w nowym ukladzie.
+    /// Pasek kompaktowy dostaje wysokosc z czcionki (szerokosc dopasowuje okno konfiguracji),
+    /// a powrot z paska do karty usuwa dodatki z innych podzespolow i nadmiarowe.
     pub fn set_kind(&mut self, kind: WidgetKind) {
         self.kind = kind;
+        self.drop_mismatched();
         self.size = kind.default_size();
+        if kind == WidgetKind::Strip {
+            self.size[1] = strip_height(self.strip.font_size);
+        }
         self.size[1] += self.extra_rows_height();
     }
 
+    /// Zmiana czcionki paska kompaktowego: wysokosc wg czcionki, szerokosc proporcjonalnie.
+    pub fn set_strip_font(&mut self, font_size: f32) {
+        let font_size = finite_or(font_size, 16.0).clamp(STRIP_FONT_RANGE.0, STRIP_FONT_RANGE.1);
+        let ratio = font_size / self.strip.font_size.max(1.0);
+        self.strip.font_size = font_size;
+        if self.kind == WidgetKind::Strip {
+            self.size[0] = (self.size[0] * ratio).clamp(self.kind.min_size()[0], MAX_WIDGET_SIZE);
+            self.size[1] = strip_height(font_size);
+        }
+    }
+
     /// Dodatkowa metryka musi byc z tego samego podzespolu co glowna (karta CPU = tylko CPU).
+    /// Pasek kompaktowy laczy dowolne metryki (np. GPU + RAM w jednym wierszu).
     pub fn accepts_extra(&self, metric: Metric) -> bool {
-        metric != self.metric && metric.device() == self.metric.device()
+        metric != self.metric && (self.kind == WidgetKind::Strip || metric.device() == self.metric.device())
     }
 
     /// Metryki, ktore jeszcze mozna dolozyc do karty.
     pub fn available_extra(&self) -> Vec<Metric> {
-        if self.extra.len() >= MAX_EXTRA_METRICS {
+        if self.extra.len() >= self.max_extras() {
             return Vec::new();
         }
         Metric::ALL
@@ -444,10 +525,14 @@ impl WidgetConfig {
     /// Usuwa wszystko, co nie pasuje do metryki glownej (po jej zmianie albo recznej edycji pliku).
     pub fn drop_mismatched(&mut self) {
         let primary = self.metric;
+        let any_device = self.kind == WidgetKind::Strip;
+        let max = self.max_extras();
         let mut seen = std::collections::HashSet::new();
         self.edit_extras(|extra| {
-            extra.retain(|e| e.metric != primary && e.metric.device() == primary.device() && seen.insert(e.metric));
-            extra.truncate(MAX_EXTRA_METRICS);
+            extra.retain(|e| {
+                e.metric != primary && (any_device || e.metric.device() == primary.device()) && seen.insert(e.metric)
+            });
+            extra.truncate(max);
         });
         if !self.footer.fits(primary) {
             self.footer = WidgetFooter::Stats;
@@ -584,8 +669,14 @@ pub fn suggested_widget(id: u64, metric: Metric, kind: WidgetKind, pos: [f32; 2]
         Metric::RamUsage => widget.with_extra(Metric::RamUsed, ExtraChart::Value),
         _ => widget,
     };
+    // Pasek kompaktowy w jednym wierszu miesci wiecej: zegar przy CPU, VRAM przy GPU.
+    let widget = match (metric, kind) {
+        (Metric::CpuLoad, WidgetKind::Strip) => widget.with_extra(Metric::CpuClock, ExtraChart::Value),
+        (Metric::GpuLoad, WidgetKind::Strip) => widget.with_extra(Metric::VramUsage, ExtraChart::Value),
+        _ => widget,
+    };
     let footer = match (metric, kind) {
-        (_, WidgetKind::Gauge | WidgetKind::Fans) => WidgetFooter::None,
+        (_, WidgetKind::Gauge | WidgetKind::Fans | WidgetKind::Strip) => WidgetFooter::None,
         (Metric::GpuLoad, _) => WidgetFooter::VramBar,
         _ => WidgetFooter::Stats,
     };
@@ -622,7 +713,7 @@ impl Config {
         let (old, new) = (text_scale_for(self.font_boost), text_scale_for(boost));
         for widget in &mut self.widgets {
             let (before, after) = (widget.content_size_at(old), widget.content_size_at(new));
-            for (axis, min_size) in MIN_WIDGET_SIZE.into_iter().enumerate() {
+            for (axis, min_size) in widget.kind.min_size().into_iter().enumerate() {
                 let resized = widget.size[axis] * after[axis] / before[axis];
                 widget.size[axis] = finite_or(resized, min_size).clamp(min_size, MAX_WIDGET_SIZE);
             }
@@ -662,7 +753,7 @@ impl Config {
                 seen_ids.insert(next_id);
                 next_id += 1;
             }
-            for (axis, min_size) in MIN_WIDGET_SIZE.into_iter().enumerate() {
+            for (axis, min_size) in widget.kind.min_size().into_iter().enumerate() {
                 widget.pos[axis] = finite_or(widget.pos[axis], 0.0).clamp(-MAX_WIDGET_SIZE, 10_000.0);
                 widget.size[axis] = finite_or(widget.size[axis], min_size).clamp(min_size, MAX_WIDGET_SIZE);
             }
@@ -694,6 +785,12 @@ impl Config {
                 }
             }
             widget.drop_mismatched();
+            // Wysokosc paska kompaktowego zawsze wynika z czcionki.
+            let font = finite_or(widget.strip.font_size, 16.0).clamp(STRIP_FONT_RANGE.0, STRIP_FONT_RANGE.1);
+            widget.strip.font_size = font;
+            if widget.kind == WidgetKind::Strip {
+                widget.size[1] = strip_height(font);
+            }
         }
     }
 
@@ -933,6 +1030,35 @@ mod tests {
         widget.add_extra(Metric::GpuFan, ExtraChart::Value);
         assert_eq!(widget.value_grid_rows(), 2);
         assert_eq!(widget.size[1], base + 2.0 * VALUE_ROW_HEIGHT);
+    }
+
+    #[test]
+    fn strip_mixes_devices_and_height_follows_font() {
+        let mut widget = WidgetConfig::new(1, Metric::GpuLoad, WidgetKind::Graph, [0.0, 0.0]);
+        assert!(!widget.accepts_extra(Metric::RamUsed));
+        widget.set_kind(WidgetKind::Strip);
+        assert_eq!(widget.size[1], strip_height(StripStyle::default().font_size));
+        widget.add_extra(Metric::GpuTemp, ExtraChart::Value);
+        widget.add_extra(Metric::RamUsed, ExtraChart::Value);
+        assert_eq!(widget.extra.len(), 2);
+        // Dodatki nie zmieniaja wysokosci paska.
+        assert_eq!(widget.size[1], strip_height(widget.strip.font_size));
+
+        let width = widget.size[0];
+        widget.set_strip_font(32.0);
+        assert_eq!(widget.size[1], strip_height(32.0));
+        assert!((widget.size[0] - width * 2.0).abs() < 0.01);
+        assert_eq!(strip_font_for_height(widget.size[1]), 32.0);
+
+        // Roundtrip przez plik zachowuje styl i metryki z roznych podzespolow.
+        let config = Config { widgets: vec![widget.clone()], ..Default::default() };
+        let back = Config::from_toml(&config.to_toml().unwrap()).unwrap();
+        assert_eq!(back.widgets[0], widget);
+
+        // Powrot do zwyklej karty usuwa metryki innego podzespolu.
+        widget.set_kind(WidgetKind::Graph);
+        assert_eq!(widget.extra.iter().map(|e| e.metric).collect::<Vec<_>>(), vec![Metric::GpuTemp]);
+        assert!(widget.size[1] >= MIN_WIDGET_SIZE[1]);
     }
 
     #[test]

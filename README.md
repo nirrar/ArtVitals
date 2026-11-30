@@ -34,7 +34,7 @@ The whole thing is **a single portable exe**, no installer.
 
 | Feature | Details |
 |---|---|
-| **Cards** | line graph with history, gauge with rings, bar, big number, and a fans card with spinning rotors |
+| **Cards** | line graph with history, gauge with rings, bar, big number, a fans card with spinning rotors, and a compact one-line strip (any metrics mixed, own font size) |
 | **Frame metrics** | FPS, average FPS, 1% low, 0.1% low and a frame-by-frame frame time graph - DirectX 9-12, Vulkan and OpenGL |
 | **Sensors** | load, temperatures (incl. GPU hotspot and memory junction), clocks, power draw, VRAM, RAM, fan speeds, AIO pump and liquid temperature |
 | **Extra metrics** | add readings from the same component to any card: as a line on the graph, a separate mini graph or a plain value |

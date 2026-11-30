@@ -8,6 +8,21 @@ Wersjonowanie semantyczne (`MAJOR.MINOR.PATCH`), numer w `Cargo.toml`:
 Wersja jest widoczna w oknie konfiguracji (przy tytule), w podpowiedzi ikony w zasobniku
 i w pierwszej linii `overlay.log` (obok exe w wersji portable albo w `%APPDATA%\ArtVitals`).
 
+## [0.7.0] - 2026-11-30
+### Dodane
+- Nowy typ karty „Kompaktowy”: wszystkie metryki w jednym wierszu (np. `CPU 34% ▼12 ▲98 | 4.14 GHz`).
+  Każdą kartę można zamienić na pasek (i z powrotem) w „Typ karty”; overlay pokazuje każdą kartę
+  tak, jak jest ustawiona.
+  - Pasek może łączyć metryki z różnych podzespołów (np. GPU + RAM), do 6 dodatkowych metryk.
+    Po powrocie do zwykłej karty metryki z innego podzespołu są usuwane.
+  - Własny rozmiar czcionki (9-40 pt) - wysokość paska wynika z czcionki; zmiana także ciągnięciem
+    rogu paska w podglądzie.
+  - Przełączniki: etykiety dodatkowych metryk, min/max metryki głównej z historii, kreski między
+    wartościami, mini-wykres na końcu. Kolor i krycie tła oraz kolor tytułu jak w kartach.
+  - VRAM i użyty RAM pokazywane jako „użyte/całość GB”.
+  - Szerokość dopasowuje się do zawartości po jej zmianie i przyciskiem „Dopasuj szerokość”
+    (z zapasem na największe wartości, więc ramka nie skacze przy zmianie cyfr).
+
 ## [0.6.1] - 2026-11-25
 ### Poprawione
 - Czarny ekran po wyjściu z gry / przy przełączaniu aplikacji: okno overlaya jest o 1 punkt niższe

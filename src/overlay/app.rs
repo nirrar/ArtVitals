@@ -327,6 +327,27 @@ impl OverlayApp {
         }
     }
 
+    /// Dopasowuje szerokosc paska kompaktowego do jego tresci (inne typy kart bez zmian).
+    pub(super) fn fit_strip(&mut self, ctx: &egui::Context, id: u64) {
+        let Some(widget) = self.config.widgets.iter_mut().find(|w| w.id == id && w.kind == WidgetKind::Strip) else {
+            return;
+        };
+        let data = self.sensors.lock();
+        let values = WidgetValues {
+            primary: data.value(widget.metric),
+            extras: widget.extra.iter().map(|e| (e.metric, data.value(e.metric))).collect(),
+            fan_angles: Vec::new(),
+        };
+        // Malarz tylko do mierzenia tekstu - nic nie rysuje.
+        let painter = ctx.layer_painter(egui::LayerId::background());
+        let width = widgets::strip_fit_width(&painter, &data, widget, &values);
+        drop(data);
+        widget.size[0] = width.clamp(widget.kind.min_size()[0], self.screen.width());
+        let rect = Rect::from_min_size(widget.pos.into(), widget.size.into());
+        widget.pos = clamp_to_screen(rect, self.screen).min.into();
+        self.mark_dirty();
+    }
+
     /// Rysuje jedna karte w dowolnym prostokacie z danym powiekszeniem (podglad w oknie edycji).
     pub(super) fn paint_widget_at(
         &self,
