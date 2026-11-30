@@ -24,6 +24,11 @@ Bieżący język jest globalny (atomik jak `text_scale`), ustawia go `Config::sa
 W testach język jest osobny dla każdego wątku (domyślnie PL). Logów (`log::`) nie tłumaczymy.
 Menu zasobnika odświeża napisy w `Tray::sync_language`; komunikaty czujników powstają przy
 starcie programu (zmiana języka obejmie je po restarcie).
+Pasek kompaktowy (`WidgetKind::Strip`): wyjątek od skalowania - własna czcionka `StripStyle::font_size`
+(bez `text_scale`), wysokość zawsze `config::strip_height(font)`, minimalny rozmiar z `WidgetKind::min_size`
+(nie `MIN_WIDGET_SIZE`). Jako jedyny łączy metryki różnych podzespołów (`accepts_extra`). Zawartość to lista
+`StripItem` (rozmiary jako ułamek czcionki) - ta sama do rysowania i do `strip_fit_width`; szerokość
+dopasowuje `OverlayApp::fit_strip` (po zmianie zawartości w oknie karty i po `SetKind`/`SetMetric`/`Add`).
 Konfiguracja: `%APPDATA%\ArtVitals\config.toml` (dawniej `CraftGamingBoard` - migracja w `config.rs`).
 
 ## Konwencje (obowiązkowe)

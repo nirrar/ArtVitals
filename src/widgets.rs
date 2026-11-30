@@ -7,6 +7,8 @@
 //! Czcionki i wiersze z tekstem dostaja dodatkowo powiekszenie tekstu z ustawien
 //! (`text` = `scale` * `config::text_scale()`), a domyslny rozmiar karty rosnie razem z nim.
 //! Kolor wartosci przechodzi plynnie od akcentu przez zolty do czerwieni wg progow widgetu.
+//! Pasek kompaktowy (`WidgetKind::Strip`) to wyjatek: jeden wiersz z wlasnym rozmiarem
+//! czcionki (`StripStyle::font_size`), bez skalowania z rozmiaru karty i bez `text_scale`.
 
 use eframe::egui::{
     Align2, Color32, CornerRadius, FontId, Mesh, Painter, Pos2, Rect, Stroke, StrokeKind, Vec2, pos2, vec2,
@@ -221,6 +223,11 @@ fn display_unit(metric: Metric, value: Option<f32>) -> &'static str {
 }
 
 pub fn paint_widget(pc: &PaintContext<'_>, rect: Rect, widget: &WidgetConfig, values: &WidgetValues) {
+    // Pasek kompaktowy ma wlasna czcionke i uklad - bez skalowania z rozmiaru karty.
+    if widget.kind == WidgetKind::Strip {
+        paint_strip_card(pc, rect, widget, values);
+        return;
+    }
     // Skala liczona z rozmiaru logicznego karty, a dopiero potem mnozona przez zoom,
     // zeby podglad w oknie konfiguracji wygladal jak pomniejszony overlay.
     // Domyslny rozmiar uwzglednia powiekszenie tekstu - karta dopasowana do czcionki ma base_scale 1.
@@ -249,6 +256,221 @@ pub fn paint_widget(pc: &PaintContext<'_>, rect: Rect, widget: &WidgetConfig, va
         WidgetKind::Gauge => paint_gauge_card(pc, inner, widget, values, scale, text),
         WidgetKind::Bar => paint_bar_card(pc, inner, widget, values, scale, text),
         WidgetKind::Fans => paint_fans_card(pc, inner, widget, values, scale, text),
+        WidgetKind::Strip => {}
+    }
+}
+
+/// Margines z lewej i prawej paska kompaktowego (ulamek czcionki).
+const STRIP_PADDING: f32 = 0.6;
+/// Szerokosc mini-wykresu na koncu paska (ulamek czcionki).
+const STRIP_SPARKLINE_WIDTH: f32 = 4.5;
+
+/// Element paska kompaktowego; rozmiary podane jako ulamek czcionki paska,
+/// wiec ten sam opis sluzy do rysowania (dowolny zoom) i do mierzenia szerokosci.
+enum StripItem {
+    Text { text: String, size: f32, color: Color32 },
+    Icon { glyph: char, color: Color32 },
+    /// Trojkat min (w dol) / max (w gore) przed wartoscia.
+    Arrow { up: bool },
+    Gap(f32),
+    Separator,
+    Sparkline,
+}
+
+/// Tekst wartosci w pasku: VRAM i RAM jako "uzyte/calosc GB" (gdy znana pojemnosc),
+/// reszta jak na kartach. `worst_case` = najszersza mozliwa wartosc (do dopasowania szerokosci).
+fn strip_value_text(data: &SensorData, metric: Metric, value: Option<f32>, worst_case: bool) -> (String, &'static str) {
+    let capacity = match metric {
+        Metric::VramUsage => data.vram_used_mb.zip(data.vram_total_mb).map(|(u, t)| (u / 1024.0, t / 1024.0)),
+        Metric::RamUsed => value.zip(data.ram_total_gb),
+        _ => None,
+    };
+    if let Some((used, total)) = capacity {
+        let used = if worst_case { total } else { used };
+        return (format!("{used:.1}/{total:.1}"), "GB");
+    }
+    let value = if worst_case { Some(value.unwrap_or(0.0).max(metric.range().1)) } else { value };
+    match value {
+        Some(v) => {
+            let (number, unit) = metric.display(v);
+            (number, unit.trim_start())
+        }
+        None => ("—".to_owned(), ""),
+    }
+}
+
+/// Wartosc z jednostka (jednostka mniejsza, w tym samym kolorze).
+fn push_strip_value(items: &mut Vec<StripItem>, (number, unit): (String, &'static str), color: Color32) {
+    items.push(StripItem::Text { text: number, size: 1.0, color });
+    if !unit.is_empty() {
+        // Jednostki slowne (GHz, GB, W) z odstepem, symbole (%, °C) przyklejone do liczby.
+        let spaced = unit.starts_with(|c: char| c.is_ascii_alphabetic());
+        items.push(StripItem::Gap(if spaced { 0.12 } else { 0.03 }));
+        items.push(StripItem::Text { text: unit.to_owned(), size: 0.62, color });
+    }
+}
+
+/// Zawartosc paska: [ikona] tytul wartosc [min max] | dodatki | [mini-wykres].
+fn strip_items(data: &SensorData, widget: &WidgetConfig, values: &WidgetValues, worst_case: bool) -> Vec<StripItem> {
+    let style = &widget.strip;
+    let accent = accent_color(widget);
+    let mut items = Vec::new();
+    if let Some(glyph) = crate::icons::glyph(widget.icon) {
+        items.push(StripItem::Icon { glyph, color: accent });
+        items.push(StripItem::Gap(0.3));
+    }
+    if widget.show_title {
+        items.push(StripItem::Text { text: widget.display_title().to_owned(), size: 1.0, color: accent });
+        items.push(StripItem::Gap(0.35));
+    }
+    let color = values.primary.map(|v| value_color(widget, v)).unwrap_or(TEXT_MUTED);
+    push_strip_value(&mut items, strip_value_text(data, widget.metric, values.primary, worst_case), color);
+
+    if style.show_min_max {
+        let stats = if worst_case {
+            let max = widget.metric.range().1;
+            Some((max, max))
+        } else {
+            data.stats(widget.metric).map(|(min, _, max)| (min, max))
+        };
+        if let Some((min, max)) = stats {
+            for (up, v) in [(false, min), (true, max)] {
+                items.push(StripItem::Gap(if up { 0.15 } else { 0.4 }));
+                items.push(StripItem::Arrow { up });
+                items.push(StripItem::Text { text: widget.metric.display(v).0, size: 0.72, color: TEXT_MUTED });
+            }
+        }
+    }
+
+    for (metric, value) in &values.extras {
+        if style.separators {
+            items.push(StripItem::Separator);
+        } else {
+            items.push(StripItem::Gap(0.6));
+        }
+        if style.show_labels {
+            items.push(StripItem::Text { text: metric.short_label().to_owned(), size: 0.85, color: metric_color(*metric) });
+            items.push(StripItem::Gap(0.3));
+        }
+        let color = strip_extra_color(data, *metric, *value);
+        push_strip_value(&mut items, strip_value_text(data, *metric, *value, worst_case), color);
+    }
+
+    if style.sparkline {
+        items.push(if style.separators { StripItem::Separator } else { StripItem::Gap(0.6) });
+        items.push(StripItem::Sparkline);
+    }
+    items
+}
+
+/// Kolor dodatku w pasku; RAM w GB (bez wlasnych progow) - wg zajetosci RAM w procentach.
+fn strip_extra_color(data: &SensorData, metric: Metric, value: Option<f32>) -> Color32 {
+    if metric == Metric::RamUsed && value.is_some() {
+        return extra_color(Metric::RamUsage, Some(data.value(Metric::RamUsage).unwrap_or(0.0)));
+    }
+    extra_color(metric, value)
+}
+
+fn strip_font(size: f32, font: f32) -> FontId {
+    FontId::proportional(size * font)
+}
+
+/// Szerokosc elementu paska przy czcionce `font` (px).
+fn strip_item_width(painter: &Painter, item: &StripItem, font: f32) -> f32 {
+    match item {
+        StripItem::Text { text, size, color } => {
+            painter.layout_no_wrap(text.clone(), strip_font(*size, font), *color).size().x
+        }
+        StripItem::Icon { glyph, color } => painter
+            .layout_no_wrap(glyph.to_string(), FontId::new(font, crate::icons::icon_family()), *color)
+            .size()
+            .x,
+        StripItem::Arrow { .. } => 0.5 * font,
+        StripItem::Gap(gap) => gap * font,
+        StripItem::Separator => 0.8 * font,
+        StripItem::Sparkline => STRIP_SPARKLINE_WIDTH * font,
+    }
+}
+
+/// Szerokosc paska mieszczaca najszersze mozliwe wartosci (przy zoomie 1) - przycisk
+/// "Dopasuj szerokosc"; liczona na zapas, zeby ramka nie ucinala tekstu przy zmianie cyfr.
+pub fn strip_fit_width(painter: &Painter, data: &SensorData, widget: &WidgetConfig, values: &WidgetValues) -> f32 {
+    let font = widget.strip.font_size;
+    let content: f32 = strip_items(data, widget, values, true)
+        .iter()
+        .map(|item| strip_item_width(painter, item, font))
+        .sum();
+    (content + 2.0 * STRIP_PADDING * font).ceil()
+}
+
+fn paint_strip_card(pc: &PaintContext<'_>, rect: Rect, widget: &WidgetConfig, values: &WidgetValues) {
+    let op = pc.opacity;
+    let font = widget.strip.font_size * pc.zoom;
+    if widget.background_opacity > 0.0 {
+        let card_alpha = widget.background_opacity * op;
+        let (fill, border) = card_colors(widget.background_color);
+        let radius = CornerRadius::same((rect.height() * 0.22).round().clamp(1.0, 20.0) as u8);
+        pc.painter.rect_filled(rect, radius, alpha(fill, card_alpha));
+        pc.painter.rect_stroke(rect, radius, Stroke::new(1.0, alpha(border, card_alpha * 0.8)), StrokeKind::Inside);
+    }
+
+    let painter = pc.painter.with_clip_rect(rect.shrink(1.0));
+    let center_y = rect.center().y;
+    // Dolna krawedz tekstu glownego; mniejsze napisy wyrownane do tej samej linii pisma.
+    let text_bottom = center_y + font * 0.6;
+    let mut x = rect.left() + STRIP_PADDING * font;
+    for item in strip_items(pc.data, widget, values, false) {
+        let width = strip_item_width(&painter, &item, font);
+        match &item {
+            StripItem::Text { text, size, color } => {
+                let galley = painter.layout_no_wrap(text.clone(), strip_font(*size, font), alpha(*color, op));
+                // Galeria ma zapas na litery z ogonkami proporcjonalny do czcionki - korekta, zeby
+                // mniejszy tekst (jednostka) stal na tej samej linii co liczba.
+                let y = text_bottom - galley.size().y - (1.0 - size) * font * 0.2;
+                painter.galley(pos2(x, y), galley, TEXT_PRIMARY);
+            }
+            StripItem::Icon { glyph, color } => {
+                let icon_rect = Rect::from_center_size(pos2(x + width * 0.5, center_y), Vec2::splat(font));
+                painter.text(
+                    icon_rect.center(),
+                    Align2::CENTER_CENTER,
+                    glyph,
+                    FontId::new(font, crate::icons::icon_family()),
+                    alpha(*color, op),
+                );
+            }
+            StripItem::Arrow { up } => {
+                let (cx, h, w) = (x + width * 0.5, font * 0.32, font * 0.2);
+                let cy = text_bottom - font * 0.42;
+                let points = if *up {
+                    vec![pos2(cx, cy - h * 0.5), pos2(cx + w, cy + h * 0.5), pos2(cx - w, cy + h * 0.5)]
+                } else {
+                    vec![pos2(cx - w, cy - h * 0.5), pos2(cx + w, cy - h * 0.5), pos2(cx, cy + h * 0.5)]
+                };
+                painter.add(eframe::egui::Shape::convex_polygon(points, alpha(TEXT_MUTED, op), Stroke::NONE));
+            }
+            StripItem::Separator => {
+                let half = font * 0.45;
+                painter.vline(
+                    x + width * 0.5,
+                    (center_y - half)..=(center_y + half),
+                    Stroke::new(1.0, alpha(TEXT_MUTED, op * 0.6)),
+                );
+            }
+            StripItem::Sparkline => {
+                let plot = Rect::from_min_max(
+                    pos2(x, center_y - rect.height() * 0.3),
+                    pos2(x + width, center_y + rect.height() * 0.3),
+                );
+                let accent = accent_color(widget);
+                let clip = painter.with_clip_rect(plot.intersect(rect));
+                for segment in history_segments(pc, plot, widget.metric) {
+                    clip.line(segment, Stroke::new((1.2 * pc.zoom).max(1.0), alpha(accent, op)));
+                }
+            }
+            StripItem::Gap(_) => {}
+        }
+        x += width;
     }
 }
 
@@ -1087,5 +1309,37 @@ mod tests {
         let widget = WidgetConfig::new(1, Metric::GpuTemp, WidgetKind::Graph, [0.0, 0.0]);
         assert_eq!(value_color(&widget, 20.0), accent_color(&widget));
         assert_eq!(value_color(&widget, widget.crit_threshold + 1.0), CRIT_COLOR);
+    }
+
+    #[test]
+    fn strip_fit_width_grows_with_content_and_font() {
+        let ctx = eframe::egui::Context::default();
+        let data = SensorData::default();
+        let measure = |widget: &WidgetConfig| {
+            let mut width = 0.0;
+            let mut output = ctx.run_pass(Default::default(), |ctx| {
+                let painter = ctx.layer_painter(eframe::egui::LayerId::background());
+                let values = WidgetValues {
+                    primary: None,
+                    extras: widget.extra.iter().map(|e| (e.metric, None)).collect(),
+                    fan_angles: Vec::new(),
+                };
+                width = strip_fit_width(&painter, &data, widget, &values);
+            });
+            // Bez renderera nikt nie wgrywa tekstur fontu - zmiany trzeba jawnie porzucic.
+            output.textures_delta.clear();
+            width
+        };
+        let mut widget = WidgetConfig::new(1, Metric::GpuLoad, WidgetKind::Strip, [0.0, 0.0]);
+        let base = measure(&widget);
+        assert!(base > 0.0);
+        widget.add_extra(Metric::GpuTemp, ExtraChart::Value);
+        widget.add_extra(Metric::RamUsed, ExtraChart::Value);
+        let with_extras = measure(&widget);
+        assert!(with_extras > base);
+        widget.strip.sparkline = true;
+        assert!(measure(&widget) > with_extras);
+        widget.set_strip_font(32.0);
+        assert!(measure(&widget) > with_extras * 1.5);
     }
 }

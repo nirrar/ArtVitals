@@ -23,7 +23,7 @@ use super::hotkey::{HotkeySlot, hotkey_parts, hotkey_string, selectable_keys, sp
 use super::layout::{Guide, SnapSettings, snap_move, snap_resize};
 use super::ui_kit::{self, Leading, Palette, SheetButton};
 use crate::config::{
-    self, Config, ExtraChart, MIN_WIDGET_SIZE, PanelTheme, WidgetConfig, WidgetFooter, WidgetIcon, WidgetKind, default_accent,
+    self, Config, ExtraChart, PanelTheme, WidgetConfig, WidgetFooter, WidgetIcon, WidgetKind, default_accent,
     default_icon,
 };
 use crate::i18n::{LanguageSetting, tr};
@@ -218,7 +218,18 @@ impl OverlayApp {
             {
                 self.settings.close_sheet();
             }
+            // Nowy pasek kompaktowy (albo zmiana jego metryki) od razu dostaje szerokosc pod tresc.
+            let added_strip = matches!(action, WidgetAction::Add(_, WidgetKind::Strip));
+            let fit = match action {
+                WidgetAction::SetKind(id, WidgetKind::Strip) | WidgetAction::SetMetric(id, _) => Some(id),
+                _ => None,
+            };
             self.apply_action(action);
+            // Dodana karta jest zaznaczona - tak poznajemy jej id.
+            let fit = if added_strip { self.settings.selected } else { fit };
+            if let Some(id) = fit {
+                self.fit_strip(&ctx, id);
+            }
         }
     }
 
@@ -625,7 +636,7 @@ impl OverlayApp {
                             DragMode::Move => snap_move(drag.start.translate(drag.delta), &others, screen, snap),
                             DragMode::Resize => snap_resize(
                                 Rect::from_min_max(drag.start.min, drag.start.max + drag.delta),
-                                Vec2::from(MIN_WIDGET_SIZE),
+                                Vec2::from(kind.min_size()),
                                 &others,
                                 screen,
                                 snap,
@@ -635,6 +646,11 @@ impl OverlayApp {
                         let widget = &mut self.config.widgets[index];
                         widget.pos = snapped.min.into();
                         widget.size = snapped.size().into();
+                        // Pasek kompaktowy: wysokosc ustala czcionke (i wraca do wysokosci tej czcionki).
+                        if kind == WidgetKind::Strip {
+                            widget.strip.font_size = config::strip_font_for_height(widget.size[1]);
+                            widget.size[1] = config::strip_height(widget.strip.font_size);
+                        }
                         self.settings.guides = guides;
                         ui.ctx().set_cursor_icon(match drag.mode {
                             DragMode::Move => CursorIcon::Grabbing,
@@ -819,6 +835,7 @@ impl OverlayApp {
         let mut new_metric = None;
         let mut new_kind = preview.kind;
         let mut apply_background_to_all = None;
+        let mut refit_strip = false;
         let screen = self.screen;
         {
             let w = &mut self.config.widgets[index];
@@ -847,6 +864,10 @@ impl OverlayApp {
                     WidgetKind::Fans => tr(
                         "Karta pokazuje obroty wszystkich wykrytych wentylatorów, pompy i temperaturę cieczy AIO. Poniżej wybierzesz, które pokazać.",
                         "The card shows the speed of all detected fans and pumps, and the AIO liquid temperature. Choose which ones to show below.",
+                    ),
+                    WidgetKind::Strip => tr(
+                        "Wszystkie metryki w jednym wierszu, po kolei. W pasku możesz łączyć różne podzespoły (np. GPU i RAM). VRAM i RAM w GB pokazują się jako użyte / całość.",
+                        "All metrics in a single line, one after another. A strip can mix components (e.g. GPU and RAM). VRAM and RAM in GB are shown as used / total.",
                     ),
                 }),
                 |ui| {
@@ -1004,7 +1025,7 @@ impl OverlayApp {
                         }
                     });
                 });
-                if w.kind != WidgetKind::Fans {
+                if !matches!(w.kind, WidgetKind::Fans | WidgetKind::Strip) {
                     ui_kit::divider(ui, pal);
                     ui_kit::row(ui, pal, tr("Stopka", "Footer"), |ui| {
                         egui::ComboBox::from_id_salt("footer").selected_text(w.footer.label()).show_ui(ui, |ui| {
@@ -1056,6 +1077,52 @@ impl OverlayApp {
                 });
                 changed |= ui_kit::color_swatches_from(ui, pal, &mut w.background_color, &ui_kit::BACKGROUND_PRESETS);
             });
+
+            if w.kind == WidgetKind::Strip {
+                ui_kit::group(
+                    ui,
+                    pal,
+                    Some(tr("Pasek kompaktowy", "Compact strip")),
+                    Some(tr(
+                        "Wysokość paska wynika z czcionki (zmienisz ją też, ciągnąc róg paska w podglądzie). Szerokość dopasowuje się po zmianie zawartości - przycisk robi to na żądanie, z zapasem na największe wartości.",
+                        "The strip height follows the font size (you can also drag the strip's corner in the preview). The width is fitted when the content changes - the button does it on demand, with room for the largest values.",
+                    )),
+                    |ui| {
+                        ui_kit::row(ui, pal, tr("Rozmiar czcionki", "Font size"), |ui| {
+                            let mut font = w.strip.font_size;
+                            let (min, max) = config::STRIP_FONT_RANGE;
+                            if ui.add(egui::Slider::new(&mut font, min..=max).step_by(1.0).suffix(" pt")).changed() {
+                                w.set_strip_font(font);
+                                changed = true;
+                            }
+                        });
+                        ui_kit::divider(ui, pal);
+                        changed |= ui_kit::row(ui, pal, tr("Etykiety dodatkowych metryk", "Extra metric labels"), |ui| {
+                            ui_kit::toggle(ui, pal, &mut w.strip.show_labels)
+                        })
+                        .changed();
+                        ui_kit::divider(ui, pal);
+                        changed |= ui_kit::row(ui, pal, tr("Min i max głównej metryki", "Main metric min and max"), |ui| {
+                            ui_kit::toggle(ui, pal, &mut w.strip.show_min_max)
+                        })
+                        .changed();
+                        ui_kit::divider(ui, pal);
+                        changed |= ui_kit::row(ui, pal, tr("Kreski między wartościami", "Separators between values"), |ui| {
+                            ui_kit::toggle(ui, pal, &mut w.strip.separators)
+                        })
+                        .changed();
+                        ui_kit::divider(ui, pal);
+                        changed |= ui_kit::row(ui, pal, tr("Mini-wykres na końcu", "Mini graph at the end"), |ui| {
+                            ui_kit::toggle(ui, pal, &mut w.strip.sparkline)
+                        })
+                        .changed();
+                        ui_kit::divider(ui, pal);
+                        if ui_kit::action_row(ui, pal, tr("Dopasuj szerokość", "Fit width"), pal.accent).clicked() {
+                            refit_strip = true;
+                        }
+                    },
+                );
+            }
 
             let unit = w.metric.unit();
             let (min, max) = w.metric.range();
@@ -1131,13 +1198,17 @@ impl OverlayApp {
                         });
                     });
                     ui_kit::divider(ui, pal);
+                    let min_size = w.kind.min_size();
                     ui_kit::row(ui, pal, tr("Rozmiar", "Size"), |ui| {
                         ui.add_enabled_ui(enabled, |ui| {
+                            // Wysokosc paska kompaktowego wynika z czcionki - bez recznej zmiany.
+                            if w.kind != WidgetKind::Strip {
+                                changed |= ui
+                                    .add(egui::DragValue::new(&mut w.size[1]).prefix("H ").range(min_size[1]..=2000.0))
+                                    .changed();
+                            }
                             changed |= ui
-                                .add(egui::DragValue::new(&mut w.size[1]).prefix("H ").range(MIN_WIDGET_SIZE[1]..=2000.0))
-                                .changed();
-                            changed |= ui
-                                .add(egui::DragValue::new(&mut w.size[0]).prefix("W ").range(MIN_WIDGET_SIZE[0]..=2000.0))
+                                .add(egui::DragValue::new(&mut w.size[0]).prefix("W ").range(min_size[0]..=2000.0))
                                 .changed();
                         });
                     });
@@ -1175,6 +1246,10 @@ impl OverlayApp {
         }
         if new_kind != preview.kind {
             actions.push(WidgetAction::SetKind(id, new_kind));
+        }
+        // Pasek kompaktowy rosnie/maleje razem z zawartoscia (jak karty z dodatkowymi wierszami).
+        if refit_strip || strip_content_key(&preview) != strip_content_key(&self.config.widgets[index]) {
+            self.fit_strip(ui.ctx(), id);
         }
         if changed {
             self.mark_dirty();
@@ -1497,6 +1572,20 @@ impl OverlayApp {
         let painter = ui.painter().with_clip_rect(stage);
         self.paint_widget_at(ui.ctx(), &painter, widget, rect, zoom);
     }
+}
+
+/// To, od czego zalezy szerokosc tresci paska kompaktowego (bez czcionki - ta skaluje szerokosc
+/// proporcjonalnie). `None` dla innych typow kart, wiec ich zmiany nie dopasowuja szerokosci.
+fn strip_content_key(w: &WidgetConfig) -> Option<(Vec<Metric>, [bool; 5], &str, WidgetIcon)> {
+    (w.kind == WidgetKind::Strip).then(|| {
+        let s = &w.strip;
+        (
+            w.extra.iter().map(|e| e.metric).collect(),
+            [s.show_labels, s.show_min_max, s.separators, s.sparkline, w.show_title],
+            w.display_title(),
+            w.icon,
+        )
+    })
 }
 
 /// "Obciazenie CPU" -> "obciazenie CPU" (skroty jak CPU/GPU/VRAM zostaja wielkimi literami,
