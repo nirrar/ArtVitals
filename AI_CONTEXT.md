@@ -90,6 +90,14 @@ Brak testów UI w kodzie. Sprawdzanie: uruchomienie buildu debug, zrzuty ekranu 
 kliknięcia przez WinAPI (PowerShell). Nie zmieniać przy tym trwale konfiguracji użytkownika -
 po teście cofnąć (np. „Anuluj” w oknie karty) albo przywrócić plik.
 
+Zrzuty do README (tylko build debug): `ARTVITALS_DEMO=1` podmienia czujniki na symulowane
+odczyty (`sensors/demo.rs`), a `ARTVITALS_DOC_SHOTS=<katalog>` (`overlay/doc_shots.rs`) sam
+dopasowuje paski, zrzuca overlay z alfą (`overlay.rgba`), okno konfiguracji i okno edycji
+pierwszego paska, po czym kończy program. Zawsze z osobnym `ARTVITALS_CONFIG_DIR`
+i `CGB_ALLOW_MULTI=1`. Konfiguracja do zrzutów musi mieć jawne `icon`, `accent` i progi
+każdej karty - brakujące pola dostają wartości domyślne obciążenia CPU. Pliki `.rgba`
+(u32 LE szerokość, wysokość, potem RGBA) skleja z tłem zewnętrzny skrypt (PIL).
+
 ## Sprzęt właściciela (do weryfikacji odczytów)
 
 ASUS TUF Z690-PLUS D4, Intel i5-14600KF, NVIDIA RTX 4070 Ti (NVAPI: hotspot = indeks 1,

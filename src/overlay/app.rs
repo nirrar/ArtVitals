@@ -57,6 +57,9 @@ pub struct OverlayApp {
     window_fitted: bool,
     /// Obszar monitora w punktach - uklad wspolrzednych kart.
     pub(super) screen: Rect,
+    /// Automatyczne zrzuty do README (tylko build debug, `ARTVITALS_DOC_SHOTS`).
+    #[cfg(debug_assertions)]
+    pub(super) doc_shots: Option<super::doc_shots::DocShots>,
 }
 
 impl OverlayApp {
@@ -94,6 +97,8 @@ impl OverlayApp {
             status,
             window_fitted: false,
             screen: Rect::from_min_size(egui::Pos2::ZERO, vec2(1920.0, 1080.0)),
+            #[cfg(debug_assertions)]
+            doc_shots: super::doc_shots::DocShots::from_env(),
         }
     }
 
@@ -426,11 +431,17 @@ impl eframe::App for OverlayApp {
             tray.sync_language();
         }
         self.reload_if_changed(ctx);
+        #[cfg(debug_assertions)]
+        self.run_doc_shots(ctx);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
-        if self.config.overlay_visible {
+        #[cfg(debug_assertions)]
+        let hidden_for_shots = self.doc_shots.as_ref().is_some_and(|s| s.hide_overlay);
+        #[cfg(not(debug_assertions))]
+        let hidden_for_shots = false;
+        if self.config.overlay_visible && !hidden_for_shots {
             self.paint_widgets(&ctx, ui.painter());
         }
         if self.settings_open {

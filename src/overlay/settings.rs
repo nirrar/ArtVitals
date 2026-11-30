@@ -40,7 +40,7 @@ const TOAST_DURATION: Duration = Duration::from_secs(5);
 const ZOOM_STEP: f32 = 1.25;
 /// Tytul okna konfiguracji - po nim `win32::capture_window` odnajduje okno do zrzutu.
 /// Zalezy od jezyka; egui zmienia tytul okna po zmianie jezyka.
-fn settings_title() -> &'static str {
+pub(super) fn settings_title() -> &'static str {
     tr("ArtVitals — konfiguracja", "ArtVitals — settings")
 }
 /// Wysokosc wyskakujacego okna jako czesc wysokosci okna programu: co najmniej 70%,
@@ -108,6 +108,8 @@ pub struct SettingsState {
     general_snapshot: Option<Config>,
     /// Wczytany zrzut z gry: (nazwa pliku z konfiguracji, tekstura). Nazwa bez tekstury = blad odczytu.
     background: Option<(String, Option<egui::TextureHandle>)>,
+    /// Jednorazowe przewiniecie okna edycji karty do sekcji paska kompaktowego (zrzuty do README).
+    pub(super) scroll_to_strip_section: bool,
 }
 
 impl Default for SettingsState {
@@ -129,6 +131,7 @@ impl Default for SettingsState {
             edit_snapshot: None,
             general_snapshot: None,
             background: None,
+            scroll_to_strip_section: false,
         }
     }
 }
@@ -144,6 +147,13 @@ impl SettingsState {
         self.recording_hotkey = None;
         self.sheet = None;
         self.blur.clear();
+    }
+
+    /// Otwiera okno edycji karty (narzedzie do zrzutow w buildzie debug).
+    #[cfg(debug_assertions)]
+    pub(super) fn open_widget_sheet(&mut self, id: u64) {
+        self.selected = Some(id);
+        self.open_sheet(Sheet::Widget(id));
     }
 
     fn open_sheet(&mut self, sheet: Sheet) {
@@ -1079,6 +1089,9 @@ impl OverlayApp {
             });
 
             if w.kind == WidgetKind::Strip {
+                if std::mem::take(&mut self.settings.scroll_to_strip_section) {
+                    ui.scroll_to_cursor(Some(egui::Align::TOP));
+                }
                 ui_kit::group(
                     ui,
                     pal,
