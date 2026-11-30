@@ -16,7 +16,7 @@ CPU · GPU · RAM · FPS & 1% lows · fans & AIO
 [FAQ](#faq) ·
 [Building](#building-from-source)
 
-<img src="docs/cards.png" alt="ArtVitals cards: CPU, GPU, RAM, GPU temperature, GPU clock, fans" width="780">
+<img src="docs/cards.png" alt="ArtVitals cards: CPU, GPU and FPS graphs, GPU temperature gauge, GPU clock, fans, and three compact strips" width="780">
 
 </div>
 
@@ -46,7 +46,19 @@ The whole thing is **a single portable exe**, no installer.
 
 <div align="center">
 <img src="docs/settings.png" alt="Settings window with the screen preview" width="880">
-<br><sub>Settings window: full-screen preview with a game screenshot as the background, cards on the right.</sub>
+<br><sub>Settings window: full-screen preview of your layout (any image - e.g. a game screenshot - can be the background), card list on the right.</sub>
+</div>
+
+### Compact strips
+
+Any card can become a one-line strip: the main value with optional min/max, extra metrics from any
+component, separators and a mini graph at the end. Font size, accent, background color and opacity
+are set per strip, and **Fit width** sizes it to the content.
+
+<div align="center">
+<img src="docs/strips.png" alt="Three compact strips with custom backgrounds: FPS, CPU temperature, GPU power" width="640">
+<br><br>
+<img src="docs/strip-settings.png" alt="Compact strip options in the card editor" width="660">
 </div>
 
 ## Supported hardware

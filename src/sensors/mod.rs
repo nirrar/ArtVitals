@@ -9,6 +9,8 @@
 mod cpu_amd;
 mod cpu_load;
 mod cpu_temp;
+#[cfg(debug_assertions)]
+mod demo;
 pub mod fans;
 pub mod fps;
 mod gpu;
@@ -148,6 +150,11 @@ impl SensorHub {
     }
 
     fn run(self, ctx: eframe::egui::Context) {
+        #[cfg(debug_assertions)]
+        if demo::enabled() {
+            self.run_demo(ctx);
+            return;
+        }
         let mut issues = Vec::new();
         let mut cpu_load = cpu_load::CpuLoadSensor::new()
             .map_err(|err| issues.push((tr("Obciążenie CPU", "CPU load"), err)))
