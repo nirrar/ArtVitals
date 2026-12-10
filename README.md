@@ -134,8 +134,10 @@ window on top of the game.
 <details>
 <summary><b>FPS shows "—".</b></summary>
 
-Frame metrics require running as administrator. The game with the active window is measured -
-click into it if it was in the background a moment ago.
+Frame metrics require running as administrator, and they are measured **in games only** - a program
+whose window fills the whole monitor (fullscreen or borderless window). Browsers, chat apps and other
+programs in regular windows are ignored. The game with the active window is measured - click into it
+if it was in the background a moment ago.
 </details>
 
 <details>

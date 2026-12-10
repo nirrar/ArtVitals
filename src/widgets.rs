@@ -16,7 +16,7 @@ use eframe::egui::{
 
 use crate::config::{self, ExtraChart, SEPARATE_CHART_HEIGHT, WidgetConfig, WidgetFooter, WidgetIcon, WidgetKind};
 use crate::i18n::tr;
-use crate::metrics::Metric;
+use crate::metrics::{Device, Metric};
 use crate::sensors::SensorData;
 
 const CARD_FILL: Color32 = Color32::from_rgb(12, 22, 38);
@@ -846,6 +846,17 @@ fn paint_graph_card(
     let plot = Rect::from_min_max(pos2(area.left(), top + gap), pos2(area.right(), bottom));
     if plot.height() > 6.0 {
         paint_history_plot(pc, plot, widget, scale, true);
+        // FPS mierzony jest tylko w grach (okno na caly monitor) - bez gry mowimy to wprost,
+        // zamiast zostawiac pusty wykres.
+        if widget.metric.device() == Device::Game && pc.data.fps_process.is_none() {
+            pc.painter.text(
+                plot.center(),
+                Align2::CENTER_CENTER,
+                tr("Brak gry na pełnym ekranie", "No fullscreen game"),
+                FontId::proportional(11.0 * text),
+                alpha(TEXT_MUTED, pc.opacity),
+            );
+        }
     }
     if footer_h > 0.0 {
         let footer = Rect::from_min_max(pos2(area.left(), area.bottom() - footer_h), area.max);

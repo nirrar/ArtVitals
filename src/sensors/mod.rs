@@ -112,6 +112,9 @@ pub struct SensorHub {
     history_len: Arc<AtomicUsize>,
     /// Okno sredniego FPS i 1% / 0.1% low (ms) - niezalezne od dlugosci historii wykresu.
     fps_window_ms: Arc<AtomicU64>,
+    /// Czy ktos oglada wykres czasu klatki (overlay widoczny z taka karta albo okno konfiguracji).
+    /// Bez tego wykres klatek nie jest odswiezany ~30 razy na sekunde - wystarcza zwykly interwal.
+    frame_graph_wanted: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
 }
 
@@ -122,6 +125,7 @@ impl SensorHub {
             interval_ms: Arc::new(AtomicU64::new(timing.interval_ms)),
             history_len: Arc::new(AtomicUsize::new(timing.history_len)),
             fps_window_ms: Arc::new(AtomicU64::new(timing.fps_window_ms)),
+            frame_graph_wanted: Arc::new(AtomicBool::new(true)),
             stop: Arc::new(AtomicBool::new(false)),
         };
         let worker = hub.clone();
@@ -143,6 +147,10 @@ impl SensorHub {
         self.interval_ms.store(timing.interval_ms, Ordering::Relaxed);
         self.history_len.store(timing.history_len, Ordering::Relaxed);
         self.fps_window_ms.store(timing.fps_window_ms, Ordering::Relaxed);
+    }
+
+    pub fn set_frame_graph_wanted(&self, wanted: bool) {
+        self.frame_graph_wanted.store(wanted, Ordering::Relaxed);
     }
 
     pub fn stop(&self) {
@@ -236,11 +244,18 @@ impl SensorHub {
             ctx.request_repaint();
 
             // Do nastepnego pelnego odczytu: co ~33 ms odswiezamy tylko serie klatek (wykres
-            // czasu klatki), i to tylko gdy jakas gra wyswietla klatki - bez gry watek po prostu spi.
+            // czasu klatki), i to tylko gdy ktos go oglada i jakas gra wyswietla klatki -
+            // inaczej watek po prostu spi.
             let interval = Duration::from_millis(self.interval_ms.load(Ordering::Relaxed));
             while let Some(rest) = interval.checked_sub(started.elapsed()) {
                 if self.stop.load(Ordering::Relaxed) {
                     break;
+                }
+                if !self.frame_graph_wanted.load(Ordering::Relaxed) {
+                    // Nikt nie oglada wykresu klatek - czekamy do odczytu (krotkie odcinki, zeby szybko
+                    // zareagowac na zatrzymanie albo pojawienie sie karty z wykresem).
+                    std::thread::sleep(rest.min(Duration::from_millis(250)));
+                    continue;
                 }
                 std::thread::sleep(rest.min(FRAME_GRAPH_REFRESH));
                 if let Some(frames) = fps_monitor.as_mut().and_then(|m| m.recent_frames()) {

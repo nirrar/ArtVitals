@@ -13,14 +13,22 @@
 //!
 //! Identyfikatory wziete z PresentMon (PresentData/ETW/*.h, licencja MIT).
 //! Czas klatki = odstep miedzy kolejnymi prezentacjami procesu ("MsBetweenPresents").
-//! Mierzony jest proces z aktywnym oknem; gdy nie prezentuje - najaktywniejszy inny proces.
+//! Mierzone sa tylko gry: procesy z oknem zajmujacym caly monitor (pelny ekran albo okno bez ramki).
+//! Pierwszenstwo ma proces z aktywnym oknem, potem najaktywniejszy inny taki proces.
+//! Przegladarki, komunikatory itp. w zwyklych oknach tez wysylaja Present - bez tego filtra
+//! overlay pokazywal ich FPS i bez gry odswiezal wykres czasu klatki ~30 razy na sekunde.
 //! Wymaga uprawnien administratora (tworzenie sesji ETW).
 
 use std::collections::{HashMap, VecDeque};
 use std::ffi::c_void;
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
-use windows::Win32::Foundation::{CloseHandle, ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, ERROR_SUCCESS};
+use windows::Win32::Foundation::{
+    CloseHandle, ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, ERROR_SUCCESS, HWND, LPARAM, RECT,
+};
+use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
+use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONULL, MONITORINFO, MonitorFromWindow};
 use windows::Win32::System::Diagnostics::Etw::{
     CONTROLTRACE_HANDLE, CloseTrace, ControlTraceW, ENABLE_TRACE_PARAMETERS, ENABLE_TRACE_PARAMETERS_VERSION_2,
     EVENT_CONTROL_CODE_ENABLE_PROVIDER, EVENT_ENABLE_PROPERTY_IGNORE_KEYWORD_0, EVENT_FILTER_DESCRIPTOR,
@@ -33,8 +41,12 @@ use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerforma
 use windows::Win32::System::Threading::{
     OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
 };
-use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
-use windows::core::{GUID, HSTRING, PWSTR};
+use windows::Win32::UI::WindowsAndMessaging::{
+    EnumWindows, GWL_EXSTYLE, GWL_STYLE, GetForegroundWindow, GetShellWindow, GetWindowLongW, GetWindowRect,
+    GetWindowThreadProcessId, IsIconic, IsWindowVisible, IsZoomed, WS_CAPTION, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    WS_EX_TRANSPARENT,
+};
+use windows::core::{BOOL, GUID, HSTRING, PWSTR};
 
 const SESSION_NAME: &str = "ArtVitals-FrameTiming";
 const DXGI_PROVIDER: GUID = GUID::from_u128(0xCA11C036_0102_4A2D_A6AD_F03CFED5D3C9);
@@ -66,6 +78,8 @@ const CURRENT_WINDOW_S: f64 = 1.0;
 const ACTIVE_TIMEOUT_S: f64 = 2.0;
 /// Klatki starsze niz tyle sekund sa usuwane (gorna granica okna statystyk).
 const MAX_KEEP_S: f64 = 600.0;
+/// Jak dlugo pamietamy, czy proces ma okno gry (szukanie okien nie przy kazdym odczycie).
+const GAME_CHECK_TTL: Duration = Duration::from_secs(2);
 
 /// Skad pochodzi zdarzenie Present.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -150,6 +164,10 @@ pub struct FpsMonitor {
     thread: Option<std::thread::JoinHandle<()>>,
     own_pid: u32,
     names: HashMap<u32, String>,
+    /// Czy proces ma okno gry: (wynik, chwila sprawdzenia).
+    game_windows: HashMap<u32, (bool, Instant)>,
+    /// Ostatnio mierzona gra - zmiana trafia do logu (diagnostyka "co jest mierzone").
+    last_measured: Option<u32>,
 }
 
 // Uchwyty ETW sa uzywane wylacznie z watku czujnikow (i watku ProcessTrace, ktory sam je zamyka).
@@ -343,7 +361,7 @@ impl FpsMonitor {
             })?;
 
         log::info!("Pomiar FPS (ETW) uruchomiony");
-        Ok(Self { frame_log, trace, thread: Some(thread), own_pid: std::process::id(), names: HashMap::new() })
+        Ok(Self { frame_log, trace, thread: Some(thread), own_pid: std::process::id(), names: HashMap::new(), game_windows: HashMap::new(), last_measured: None })
     }
 
     /// Pomiar dla aktywnej gry; `window_s` - okno sredniego FPS i lows (jak historia wykresu).
@@ -363,30 +381,49 @@ impl FpsMonitor {
         Some(measured.frames.into_iter().map(|(_, ms)| ms).collect())
     }
 
-    /// Wybiera mierzony proces (aktywne okno albo najaktywniejszy) i kopiuje jego klatki
-    /// (`limit` = tylko ostatnie N).
+    /// Wybiera mierzona gre (aktywne okno, potem najaktywniejszy proces z oknem gry)
+    /// i kopiuje jej klatki (`limit` = tylko ostatnie N).
     fn measured_frames(&mut self, limit: Option<usize>) -> Option<MeasuredFrames> {
         let mut now = 0i64;
         unsafe { QueryPerformanceCounter(&mut now) }.ok()?;
         let foreground = foreground_pid();
         let own_pid = self.own_pid;
-        let mut log = self.frame_log.lock().ok()?;
-        let frequency = log.qpc_frequency;
-        let timeout = (ACTIVE_TIMEOUT_S * frequency) as i64;
-        log.processes.retain(|_, p| p.last_present.is_some_and(|t| now - t < (MAX_KEEP_S * frequency) as i64));
-        let active = |p: &ProcessFrames| p.last_present.is_some_and(|t| now - t < timeout);
-        let pid = foreground
-            .filter(|pid| *pid != own_pid && log.processes.get(pid).is_some_and(active))
-            .or_else(|| {
-                log.processes
-                    .iter()
-                    .filter(|(pid, p)| **pid != own_pid && active(p))
-                    .max_by_key(|(_, p)| p.frames.iter().filter(|(t, _)| now - t < timeout).count())
-                    .map(|(pid, _)| *pid)
-            })?;
-        let all = &log.processes[&pid].frames;
+        // Kandydaci pod blokada, sprawdzanie okien juz bez niej - watek ETW nie czeka.
+        let (candidates, frequency) = {
+            let mut log = self.frame_log.lock().ok()?;
+            let frequency = log.qpc_frequency;
+            let timeout = (ACTIVE_TIMEOUT_S * frequency) as i64;
+            log.processes.retain(|_, p| p.last_present.is_some_and(|t| now - t < (MAX_KEEP_S * frequency) as i64));
+            let mut active: Vec<(u32, usize)> = log
+                .processes
+                .iter()
+                .filter(|(pid, p)| **pid != own_pid && p.last_present.is_some_and(|t| now - t < timeout))
+                .map(|(pid, p)| (*pid, p.frames.iter().rev().take_while(|(t, _)| now - t < timeout).count()))
+                .collect();
+            // Aktywne okno pierwsze, potem wedlug liczby swiezych klatek.
+            active.sort_by_key(|(pid, count)| (Some(*pid) != foreground, std::cmp::Reverse(*count)));
+            (active, frequency)
+        };
+        let pid = candidates.into_iter().map(|(pid, _)| pid).find(|pid| self.is_game(*pid));
+        if pid != self.last_measured {
+            self.last_measured = pid;
+            match pid {
+                Some(pid) => log::info!("FPS: mierzona gra {} (PID {pid})", self.process_name(pid)),
+                None => log::info!("FPS: brak gry"),
+            }
+        }
+        let pid = pid?;
+        let log = self.frame_log.lock().ok()?;
+        let all = &log.processes.get(&pid)?.frames;
         let skip = limit.map_or(0, |n| all.len().saturating_sub(n));
         Some(MeasuredFrames { pid, frames: all.iter().skip(skip).copied().collect(), now, frequency })
+    }
+
+    /// Czy proces ma okno gry (wynik pamietany przez `GAME_CHECK_TTL`).
+    fn is_game(&mut self, pid: u32) -> bool {
+        let now = Instant::now();
+        self.game_windows.retain(|_, (_, checked)| now.duration_since(*checked) < GAME_CHECK_TTL);
+        self.game_windows.entry(pid).or_insert_with(|| (has_game_window(pid), now)).0
     }
 
     fn process_name(&mut self, pid: u32) -> String {
@@ -417,6 +454,75 @@ fn foreground_pid() -> Option<u32> {
         GetWindowThreadProcessId(window, Some(&mut pid));
         (pid != 0).then_some(pid)
     }
+}
+
+/// Czy proces ma widoczne okno zajmujace caly monitor (gra na pelnym ekranie albo w oknie
+/// bez ramki). Nie licza sie: zmaksymalizowane zwykle okno (z paskiem tytulu, nawet gdy pasek
+/// zadan jest ukryty), pulpit (Progman explorera), okna ukryte przez DWM ("cloaked", np. TextInputHost)
+/// oraz nakladki - okna narzedziowe, przezroczyste dla myszy albo nieaktywowalne (NVIDIA, Steam, Discord).
+fn has_game_window(pid: u32) -> bool {
+    struct Search {
+        pid: u32,
+        found: bool,
+    }
+    unsafe extern "system" fn visit(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        let search = unsafe { &mut *(lparam.0 as *mut Search) };
+        let mut owner = 0u32;
+        unsafe { GetWindowThreadProcessId(hwnd, Some(&mut owner)) };
+        if owner == search.pid && unsafe { is_game_window(hwnd) } {
+            search.found = true;
+            return BOOL(0); // koniec szukania
+        }
+        BOOL(1)
+    }
+    let mut search = Search { pid, found: false };
+    // EnumWindows zwraca blad, gdy callback przerwie szukanie - wynik jest w `found`.
+    let _ = unsafe { EnumWindows(Some(visit), LPARAM(std::ptr::from_mut(&mut search) as isize)) };
+    search.found
+}
+
+unsafe fn is_game_window(hwnd: HWND) -> bool {
+    unsafe {
+        if !IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool() || hwnd == GetShellWindow() {
+            return false;
+        }
+        let ex_style = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
+        if ex_style & (WS_EX_TOOLWINDOW.0 | WS_EX_TRANSPARENT.0 | WS_EX_NOACTIVATE.0) != 0 {
+            return false;
+        }
+        let mut cloaked = 0u32;
+        let cloaked_ok = DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_CLOAKED,
+            std::ptr::from_mut(&mut cloaked).cast(),
+            size_of::<u32>() as u32,
+        );
+        if cloaked_ok.is_ok() && cloaked != 0 {
+            return false;
+        }
+        let style = GetWindowLongW(hwnd, GWL_STYLE) as u32;
+        if IsZoomed(hwnd).as_bool() && style & WS_CAPTION.0 == WS_CAPTION.0 {
+            return false;
+        }
+        let mut window = RECT::default();
+        if GetWindowRect(hwnd, &mut window).is_err() {
+            return false;
+        }
+        let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONULL);
+        if monitor.is_invalid() {
+            return false;
+        }
+        let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+        GetMonitorInfoW(monitor, &mut info).as_bool() && covers(&window, &info.rcMonitor)
+    }
+}
+
+/// Okno zakrywa caly prostokat monitora (moze wystawac poza niego).
+fn covers(window: &RECT, monitor: &RECT) -> bool {
+    window.left <= monitor.left
+        && window.top <= monitor.top
+        && window.right >= monitor.right
+        && window.bottom >= monitor.bottom
 }
 
 fn process_exe_name(pid: u32) -> Option<String> {
@@ -499,6 +605,17 @@ mod tests {
         assert!((reading.fps.unwrap() - 20.0).abs() < 0.01);
         assert!((reading.frame_time_ms.unwrap() - 50.0).abs() < 0.01);
         assert_eq!(reading.recent_frames.len(), FRAME_GRAPH_LEN);
+    }
+
+    #[test]
+    fn only_windows_covering_the_monitor_count_as_games() {
+        let monitor = RECT { left: 0, top: 0, right: 2560, bottom: 1440 };
+        // Okno bez ramki dokladnie na monitorze.
+        assert!(covers(&monitor, &monitor));
+        // Zmaksymalizowane okno z widocznym paskiem zadan - nie siega dolu ekranu.
+        assert!(!covers(&RECT { left: -8, top: -8, right: 2568, bottom: 1400 }, &monitor));
+        // Okno na drugim monitorze.
+        assert!(!covers(&monitor, &RECT { left: 2560, top: 0, right: 5120, bottom: 1440 }));
     }
 
     #[test]

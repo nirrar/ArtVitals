@@ -28,7 +28,7 @@ use crate::config::{
 };
 use crate::autostart;
 use crate::i18n::{LanguageSetting, tr};
-use crate::metrics::Metric;
+use crate::metrics::{Device, Metric};
 use crate::widgets;
 
 const RESIZE_HANDLE: f32 = 14.0;
@@ -861,36 +861,43 @@ impl OverlayApp {
         {
             let w = &mut self.config.widgets[index];
 
+            let kind_footer = match w.kind {
+                WidgetKind::Graph => tr(
+                    "Główna metryka jest największa i ma progi kolorów. Każdą dodatkową możesz pokazać na wykresie głównym (linia we własnej skali), na osobnym wykresie albo jako samą wartość.",
+                    "The main metric is the largest and has color thresholds. Each extra one can be shown on the main graph (a line in its own scale), on a separate graph, or as a value only.",
+                ),
+                WidgetKind::Bar => tr(
+                    "Główna metryka jest największa i ma progi kolorów. Dodatkowe pokazują się jako mniejsze paski pod głównym.",
+                    "The main metric is the largest and has color thresholds. Extra metrics are shown as smaller bars below the main one.",
+                ),
+                WidgetKind::Gauge => tr(
+                    "Główna metryka jest największa i ma progi kolorów. Dodatkowe pokazują się jako wewnętrzne pierścienie wskaźnika.",
+                    "The main metric is the largest and has color thresholds. Extra metrics are shown as inner rings of the gauge.",
+                ),
+                WidgetKind::Number => tr(
+                    "Główna metryka jest największa i ma progi kolorów. Dodatkowe pokazują się jako wartości z prawej.",
+                    "The main metric is the largest and has color thresholds. Extra metrics are shown as values on the right.",
+                ),
+                WidgetKind::Fans => tr(
+                    "Karta pokazuje obroty wszystkich wykrytych wentylatorów, pompy i temperaturę cieczy AIO. Poniżej wybierzesz, które pokazać.",
+                    "The card shows the speed of all detected fans and pumps, and the AIO liquid temperature. Choose which ones to show below.",
+                ),
+                WidgetKind::Strip => tr(
+                    "Wszystkie metryki w jednym wierszu, po kolei. W pasku możesz łączyć różne podzespoły (np. GPU i RAM). VRAM i RAM w GB pokazują się jako użyte / całość.",
+                    "All metrics in a single line, one after another. A strip can mix components (e.g. GPU and RAM). VRAM and RAM in GB are shown as used / total.",
+                ),
+            };
+            let shows_game = w.metric.device() == Device::Game || w.extra.iter().any(|e| e.metric.device() == Device::Game);
+            let metrics_footer = if shows_game {
+                format!("{kind_footer} {}", tr("FPS jest mierzony tylko w grach - w programie, którego okno zajmuje cały monitor (pełny ekran albo okno bez ramki). Przeglądarki i inne programy w zwykłych oknach są pomijane.", "FPS is measured in games only - a program whose window fills the whole monitor (fullscreen or borderless window). Browsers and other programs in regular windows are ignored."))
+            } else {
+                kind_footer.to_owned()
+            };
             ui_kit::group(
                 ui,
                 pal,
                 Some(tr("Metryki", "Metrics")),
-                Some(match w.kind {
-                    WidgetKind::Graph => tr(
-                        "Główna metryka jest największa i ma progi kolorów. Każdą dodatkową możesz pokazać na wykresie głównym (linia we własnej skali), na osobnym wykresie albo jako samą wartość.",
-                        "The main metric is the largest and has color thresholds. Each extra one can be shown on the main graph (a line in its own scale), on a separate graph, or as a value only.",
-                    ),
-                    WidgetKind::Bar => tr(
-                        "Główna metryka jest największa i ma progi kolorów. Dodatkowe pokazują się jako mniejsze paski pod głównym.",
-                        "The main metric is the largest and has color thresholds. Extra metrics are shown as smaller bars below the main one.",
-                    ),
-                    WidgetKind::Gauge => tr(
-                        "Główna metryka jest największa i ma progi kolorów. Dodatkowe pokazują się jako wewnętrzne pierścienie wskaźnika.",
-                        "The main metric is the largest and has color thresholds. Extra metrics are shown as inner rings of the gauge.",
-                    ),
-                    WidgetKind::Number => tr(
-                        "Główna metryka jest największa i ma progi kolorów. Dodatkowe pokazują się jako wartości z prawej.",
-                        "The main metric is the largest and has color thresholds. Extra metrics are shown as values on the right.",
-                    ),
-                    WidgetKind::Fans => tr(
-                        "Karta pokazuje obroty wszystkich wykrytych wentylatorów, pompy i temperaturę cieczy AIO. Poniżej wybierzesz, które pokazać.",
-                        "The card shows the speed of all detected fans and pumps, and the AIO liquid temperature. Choose which ones to show below.",
-                    ),
-                    WidgetKind::Strip => tr(
-                        "Wszystkie metryki w jednym wierszu, po kolei. W pasku możesz łączyć różne podzespoły (np. GPU i RAM). VRAM i RAM w GB pokazują się jako użyte / całość.",
-                        "All metrics in a single line, one after another. A strip can mix components (e.g. GPU and RAM). VRAM and RAM in GB are shown as used / total.",
-                    ),
-                }),
+                Some(&metrics_footer),
                 |ui| {
                     ui_kit::row(ui, pal, tr("Główna", "Main"), |ui| {
                         egui::ComboBox::from_id_salt("metric").selected_text(w.metric.label()).show_ui(ui, |ui| {
@@ -1370,8 +1377,8 @@ impl OverlayApp {
             pal,
             Some(tr("Pomiar FPS", "FPS measurement")),
             Some(tr(
-                "Średni FPS oraz 1% i 0.1% low są liczone z ostatnich N sekund gry. Krótsze okno szybciej reaguje na zacięcia i ich koniec, dłuższe daje stabilniejszy wynik (jak w benchmarkach).",
-                "Average FPS and 1% / 0.1% lows are calculated from the last N seconds of gameplay. A shorter window reacts faster to stutters and their end, a longer one gives a steadier result (like in benchmarks).",
+                "FPS jest mierzony tylko w grach - w programie, którego okno zajmuje cały monitor (pełny ekran albo okno bez ramki). Przeglądarki i inne programy w zwykłych oknach są pomijane. Średni FPS oraz 1% i 0.1% low są liczone z ostatnich N sekund gry. Krótsze okno szybciej reaguje na zacięcia i ich koniec, dłuższe daje stabilniejszy wynik (jak w benchmarkach).",
+                "FPS is measured in games only - a program whose window fills the whole monitor (fullscreen or borderless window). Browsers and other programs in regular windows are ignored. Average FPS and 1% / 0.1% lows are calculated from the last N seconds of gameplay. A shorter window reacts faster to stutters and their end, a longer one gives a steadier result (like in benchmarks).",
             )),
             |ui| {
                 ui_kit::row(ui, pal, tr("Okno średniej i lows", "Average & lows window"), |ui| {
@@ -1614,7 +1621,13 @@ impl OverlayApp {
                     tr("średnia i lows z ostatnich", "average and lows from the last"),
                     self.config.fps_stats_seconds
                 ),
-                None => format!("  ·  {}", tr("FPS: brak aktywnej gry (DirectX 9-12)", "FPS: no active game (DirectX 9-12)")),
+                None => format!(
+                    "  ·  {}",
+                    tr(
+                        "FPS: brak gry - mierzony tylko w programie na pełnym ekranie albo w oknie bez ramki",
+                        "FPS: no game - measured only in a program running fullscreen or in a borderless window",
+                    )
+                ),
             }
         );
         ui_kit::group(ui, pal, Some(tr("Odczyty na żywo", "Live readings")), Some(&footer), |ui| {

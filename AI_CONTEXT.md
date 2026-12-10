@@ -73,6 +73,10 @@ Konfiguracja: `%APPDATA%\ArtVitals\config.toml` (dawniej `CraftGamingBoard` - mi
   Present jest mało bajtowo, więc bez tego przychodzą paczkami co 1 s (skoki FPS, stojący wykres).
   `compute_stats` liczy okna od ostatniej klatki, nie od `now` - nie zmieniać na `now`.
 - PowerShell 5.1 czyta pliki `.ps1` bez BOM jako ANSI - skrypty pomocnicze trzymać w ASCII.
+- **FPS tylko dla gier** (`fps.rs::has_game_window`): z adminem ETW widzi Present każdej aplikacji
+  (przeglądarka z filmem itd.). Bez filtra „okno na cały monitor” overlay mierzył przeglądarkę i bez gry
+  przerysowywał się ~30 razy/s (zgłoszenie: ~160 tys. s CPU). Odświeżanie wykresu klatek co 33 ms
+  tylko przy `SensorHub::set_frame_graph_wanted(true)` (ustawiane w `app.rs::ui`).
 - **Autostart** (`autostart.rs`): stan tylko w Harmonogramie zadań (zadanie `ArtVitals`), nie w `config.toml`.
   Bez admina zmiana idzie przez ten sam exe uruchomiony z `runas` i `--autostart on|off` - obsługa w `main`
   PRZED blokadą instancji i loggerem (inaczej proces pomocniczy wyczyściłby `overlay.log` albo trafił na mutex).

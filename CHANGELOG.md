@@ -8,6 +8,22 @@ Wersjonowanie semantyczne (`MAJOR.MINOR.PATCH`), numer w `Cargo.toml`:
 Wersja jest widoczna w oknie konfiguracji (przy tytule), w podpowiedzi ikony w zasobniku
 i w pierwszej linii `overlay.log` (obok exe w wersji portable albo w `%APPDATA%\ArtVitals`).
 
+## [0.8.1] - 2026-12-10
+### Poprawione
+- Wysokie zużycie CPU przy uruchomieniu jako administrator: FPS był mierzony także dla przeglądarek
+  i innych programów wyświetlających klatki (np. film na YouTube), a wtedy wykres czasu klatki
+  i cały overlay odświeżały się ~30 razy na sekundę, nawet bez gry. Teraz FPS jest mierzony
+  **tylko w grach** - w programie, którego okno zajmuje cały monitor (pełny ekran albo okno bez ramki).
+  Pomijane są pulpit Windows (explorer też wysyła klatki), okna ukryte przez system i nakładki
+  (okna narzędziowe / przezroczyste dla myszy). Zmierzone na i5-14600KF przy filmie w przeglądarce:
+  z ~7,7% do ~4% jednego rdzenia.
+- Zmiana mierzonej gry jest zapisywana w `overlay.log` (łatwiej sprawdzić, co jest mierzone).
+- Wykres czasu klatki odświeża się klatka po klatce tylko wtedy, gdy ktoś go ogląda (overlay widoczny
+  z kartą czasu klatki albo otwarte okno konfiguracji); w pozostałych przypadkach co interwał odczytu.
+### Zmienione
+- Jasna informacja, że FPS jest mierzony tylko w grach: napis „Brak gry na pełnym ekranie” na wykresie
+  karty FPS bez gry, opis w „Ogólne → Pomiar FPS”, w oknie edycji karty z metrykami FPS i w „Czujniki”.
+
 ## [0.8.0] - 2026-12-10
 ### Dodane
 - Autostart z Windows jako administrator: przełącznik w „Ogólne → Uruchamianie”. Tworzy zadanie

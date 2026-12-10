@@ -441,9 +441,13 @@ impl eframe::App for OverlayApp {
         let hidden_for_shots = self.doc_shots.as_ref().is_some_and(|s| s.hide_overlay);
         #[cfg(not(debug_assertions))]
         let hidden_for_shots = false;
-        if self.config.overlay_visible && !hidden_for_shots {
+        let overlay_shown = self.config.overlay_visible && !hidden_for_shots;
+        if overlay_shown {
             self.paint_widgets(&ctx, ui.painter());
         }
+        // Okno konfiguracji ma podglad kart, wiec tez moze pokazywac wykres czasu klatki.
+        let frame_graph_shown = self.settings_open || (overlay_shown && self.config.widgets.iter().any(shows_frame_times));
+        self.sensors.set_frame_graph_wanted(frame_graph_shown);
         if self.settings_open {
             self.show_settings_window(&ctx);
         }
@@ -505,6 +509,12 @@ fn animated(ctx: &egui::Context, enabled: bool, widget_id: u64, slot: u8, value:
         ctx.request_repaint_after(VALUE_ANIMATION_FRAME);
     }
     Some(shown)
+}
+
+/// Czy karta rysuje czas klatki (metryka glowna albo dodatkowa) - wtedy jej wykres
+/// odswiezany jest klatka po klatce.
+fn shows_frame_times(widget: &WidgetConfig) -> bool {
+    widget.metric == Metric::FrameTime || widget.extra.iter().any(|e| e.metric == Metric::FrameTime)
 }
 
 /// Katy wirnikow karty "Wentylatory" - calkowane w czasie, zeby zmiana obrotow nie powodowala
