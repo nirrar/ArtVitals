@@ -73,6 +73,11 @@ Konfiguracja: `%APPDATA%\ArtVitals\config.toml` (dawniej `CraftGamingBoard` - mi
   Present jest mało bajtowo, więc bez tego przychodzą paczkami co 1 s (skoki FPS, stojący wykres).
   `compute_stats` liczy okna od ostatniej klatki, nie od `now` - nie zmieniać na `now`.
 - PowerShell 5.1 czyta pliki `.ps1` bez BOM jako ANSI - skrypty pomocnicze trzymać w ASCII.
+- **Autostart** (`autostart.rs`): stan tylko w Harmonogramie zadań (zadanie `ArtVitals`), nie w `config.toml`.
+  Bez admina zmiana idzie przez ten sam exe uruchomiony z `runas` i `--autostart on|off` - obsługa w `main`
+  PRZED blokadą instancji i loggerem (inaczej proces pomocniczy wyczyściłby `overlay.log` albo trafił na mutex).
+  Do testów ręcznych: `cargo build` (clippy/test nie budują exe - stary exe odpali pełny program).
+  Zadanie ma `Priority` 4 - domyślne 7 obniża też priorytet I/O i pamięci.
 
 ## Model danych
 

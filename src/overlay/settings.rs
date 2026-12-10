@@ -26,6 +26,7 @@ use crate::config::{
     self, Config, ExtraChart, PanelTheme, WidgetConfig, WidgetFooter, WidgetIcon, WidgetKind, default_accent,
     default_icon,
 };
+use crate::autostart;
 use crate::i18n::{LanguageSetting, tr};
 use crate::metrics::Metric;
 use crate::widgets;
@@ -110,6 +111,10 @@ pub struct SettingsState {
     background: Option<(String, Option<egui::TextureHandle>)>,
     /// Jednorazowe przewiniecie okna edycji karty do sekcji paska kompaktowego (zrzuty do README).
     pub(super) scroll_to_strip_section: bool,
+    /// Ostatnio odczytany stan autostartu (`None` - jeszcze nie odczytany).
+    autostart: Option<Result<autostart::Status, String>>,
+    /// Trwajaca operacja na zadaniu autostartu (odczyt albo zmiana, w tle).
+    autostart_job: Option<autostart::Job>,
 }
 
 impl Default for SettingsState {
@@ -132,6 +137,8 @@ impl Default for SettingsState {
             general_snapshot: None,
             background: None,
             scroll_to_strip_section: false,
+            autostart: None,
+            autostart_job: None,
         }
     }
 }
@@ -157,6 +164,10 @@ impl SettingsState {
     }
 
     fn open_sheet(&mut self, sheet: Sheet) {
+        if sheet == Sheet::General {
+            // Zadanie mogl zmienic ktos inny (Harmonogram zadan) - odczyt przy kazdym otwarciu.
+            self.autostart = None;
+        }
         self.sheet = Some(sheet);
         self.sheet_generation += 1;
         self.hotkey_drafts = [None, None];
@@ -1385,6 +1396,8 @@ impl OverlayApp {
             });
         });
 
+        self.autostart_group(ui, pal);
+
         let mut theme = self.config.panel_theme;
         ui_kit::group(ui, pal, Some(tr("Okno konfiguracji", "Settings window")), None, |ui| {
             changed |= ui_kit::row(ui, pal, tr("Otwieraj przy starcie", "Open on startup"), |ui| {
@@ -1424,6 +1437,65 @@ impl OverlayApp {
         }
         if changed {
             self.mark_dirty();
+        }
+    }
+
+    /// Autostart z Windows jako administrator (zadanie w Harmonogramie, patrz `autostart`).
+    /// Stan jest odczytywany i zmieniany w tle - zmiana bez admina czeka na zgode UAC.
+    fn autostart_group(&mut self, ui: &mut egui::Ui, pal: &Palette) {
+        let state = &mut self.settings;
+        if let Some(result) = state.autostart_job.as_ref().and_then(autostart::Job::poll) {
+            state.autostart_job = None;
+            if let Err(err) = &result {
+                self.status = Some((err.clone(), true));
+            }
+            state.autostart = Some(result);
+        }
+        let mut change = None;
+        if state.autostart.is_none() && state.autostart_job.is_none() {
+            change = Some(None);
+        }
+        let busy = state.autostart_job.is_some();
+        let current = state.autostart.as_ref().and_then(|r| r.as_ref().ok()).cloned();
+        let footer = if autostart::is_elevated() {
+            tr(
+                "Program startuje po zalogowaniu z uprawnieniami administratora, bez pytania UAC - działają wtedy FPS, temperatura CPU i wentylatory płyty.",
+                "The program starts at logon with administrator rights, without a UAC prompt - FPS, CPU temperature and motherboard fans then work.",
+            )
+        } else {
+            tr(
+                "Program startuje po zalogowaniu z uprawnieniami administratora, bez pytania UAC - działają wtedy FPS, temperatura CPU i wentylatory płyty. Program działa teraz bez uprawnień administratora, więc zmiana poprosi raz o zgodę (UAC).",
+                "The program starts at logon with administrator rights, without a UAC prompt - FPS, CPU temperature and motherboard fans then work. The program is running without administrator rights now, so the change asks for approval (UAC) once.",
+            )
+        };
+        ui_kit::group(ui, pal, Some(tr("Uruchamianie", "Startup")), Some(footer), |ui| {
+            ui_kit::row(ui, pal, tr("Uruchamiaj z Windows jako administrator", "Start with Windows as administrator"), |ui| {
+                if busy || current.is_none() {
+                    ui.spinner();
+                    return;
+                }
+                let mut on = current != Some(autostart::Status::Off);
+                if ui_kit::toggle(ui, pal, &mut on).changed() {
+                    change = Some(Some(on));
+                }
+            });
+            if let Some(autostart::Status::OtherPath(path)) = &current {
+                ui_kit::divider(ui, pal);
+                ui_kit::row(ui, pal, tr("Zadanie uruchamia inny plik", "The task starts another file"), |ui| {
+                    ui.add(egui::Label::new(RichText::new(path).size(11.5).color(pal.secondary)).truncate())
+                        .on_hover_text(path.as_str());
+                });
+                ui_kit::divider(ui, pal);
+                if !busy
+                    && ui_kit::action_row(ui, pal, tr("Ustaw na ten plik programu", "Point it to this program file"), pal.accent).clicked()
+                {
+                    change = Some(Some(true));
+                }
+            }
+        });
+        if let Some(change) = change {
+            let ctx = ui.ctx().clone();
+            self.settings.autostart_job = Some(autostart::Job::spawn(change, move || ctx.request_repaint()));
         }
     }
 

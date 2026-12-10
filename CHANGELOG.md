@@ -8,6 +8,17 @@ Wersjonowanie semantyczne (`MAJOR.MINOR.PATCH`), numer w `Cargo.toml`:
 Wersja jest widoczna w oknie konfiguracji (przy tytule), w podpowiedzi ikony w zasobniku
 i w pierwszej linii `overlay.log` (obok exe w wersji portable albo w `%APPDATA%\ArtVitals`).
 
+## [0.8.0] - 2026-12-10
+### Dodane
+- Autostart z Windows jako administrator: przełącznik w „Ogólne → Uruchamianie”. Tworzy zadanie
+  `ArtVitals` w Harmonogramie zadań (start po zalogowaniu, opóźnienie 10 s, najwyższe uprawnienia),
+  więc FPS, temperatura CPU i wentylatory działają bez pytania UAC przy każdym starcie.
+  - Gdy program działa bez uprawnień administratora, zmiana prosi raz o zgodę (UAC).
+  - Zadanie ma normalny priorytet (domyślny priorytet zadań obniża też priorytet I/O),
+    bez limitu czasu i bez zatrzymywania na baterii.
+  - Po przeniesieniu wersji portable okno pokazuje, że zadanie uruchamia inny plik,
+    i pozwala jednym kliknięciem wskazać bieżący.
+
 ## [0.7.0] - 2026-11-30
 ### Dodane
 - Nowy typ karty „Kompaktowy”: wszystkie metryki w jednym wierszu (np. `CPU 34% ▼12 ▲98 | 4.14 GHz`).

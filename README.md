@@ -41,6 +41,7 @@ The whole thing is **a single portable exe**, no installer.
 | **Look** | color thresholds (smooth fade to yellow and red), per-card accent and background color, opacity, text size boost up to +10 pt |
 | **Settings window** | full-screen preview with zoom, grid and edge snapping; **use a game screenshot as the background** to place cards around your HUD |
 | **Global hotkeys** | show/hide the overlay and the settings window - record them or build them from modifiers |
+| **Start with Windows** | as administrator via Task Scheduler - one switch, no UAC prompt at every logon |
 | **Language** | English and Polish, picked automatically from the Windows display language |
 | **Portable** | config and log live next to the exe (when the folder is writable) - carry it on a USB stick |
 
@@ -92,6 +93,8 @@ are set per strip, and **Fit width** sizes it to the content.
 1. Download `ArtVitals-<version>-portable.zip` from [Releases](https://github.com/nirrar/ArtVitals/releases/latest).
 2. Extract it to any folder (e.g. `D:\Tools\ArtVitals`).
 3. Run `art_vitals.exe` - ideally with **right click → Run as administrator**.
+4. Optional: in **General → Startup** turn on **Start with Windows as administrator** - ArtVitals then
+   starts at logon with full readings and no UAC prompt (it creates an `ArtVitals` task in Task Scheduler).
 
 The settings window opens on first launch. Later, open it with the hotkey (default **Ctrl+Shift+O**)
 or a left click on the tray icon. **Ctrl+Shift+H** shows and hides the overlay.
@@ -168,6 +171,7 @@ cargo clippy --all-targets      # lint - must pass with no warnings
 | Module | Role |
 |---|---|
 | `src/main.rs` | startup: single instance lock, logger, overlay window (eframe, glow renderer) |
+| `src/autostart.rs` | start with Windows as administrator (Task Scheduler task, UAC helper process) |
 | `src/config.rs` | `config.toml` model, validation, migrations, portable config folder |
 | `src/i18n.rs` | Polish/English strings (`tr`), Windows language detection |
 | `src/metrics.rs` | metric catalog (names, units, ranges, thresholds, component) |
@@ -186,7 +190,7 @@ Changelog: [CHANGELOG.md](CHANGELOG.md).
 
 ## Roadmap
 
-- [ ] Start with Windows (as administrator, via Task Scheduler)
+- [x] Start with Windows (as administrator, via Task Scheduler)
 - [ ] More metrics: disks, network
 - [ ] Session recording (benchmark) to CSV with an FPS and lows summary
 - [ ] Per-game card layouts
