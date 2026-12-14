@@ -21,6 +21,10 @@ pub enum Device {
     Cooling,
     /// Klatki mierzonej gry (FPS, czas klatki).
     Game,
+    /// Dyski (transfer, aktywnosc) - wybrany dysk albo suma wszystkich.
+    Storage,
+    /// Siec (pobieranie, wysylanie) - wybrana karta albo suma kart fizycznych.
+    Network,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -48,10 +52,16 @@ pub enum Metric {
     RamUsed,
     /// Obroty wentylatorow i AIO - karta "Wentylatory" pokazuje wszystkie, wartosc = najszybszy.
     FanSpeed,
+    DiskRead,
+    DiskWrite,
+    /// Czas aktywnosci dysku w procentach (jak w Menedzerze zadan).
+    DiskActive,
+    NetDown,
+    NetUp,
 }
 
 impl Metric {
-    pub const ALL: [Metric; 21] = [
+    pub const ALL: [Metric; 26] = [
         Metric::CpuLoad,
         Metric::CpuTemp,
         Metric::CpuClock,
@@ -73,6 +83,11 @@ impl Metric {
         Metric::RamUsage,
         Metric::RamUsed,
         Metric::FanSpeed,
+        Metric::DiskRead,
+        Metric::DiskWrite,
+        Metric::DiskActive,
+        Metric::NetDown,
+        Metric::NetUp,
     ];
 
     /// Pozycja w `ALL` - indeks w tablicach odczytow czujnikow.
@@ -86,6 +101,8 @@ impl Metric {
             Metric::Fps | Metric::FpsAvg | Metric::FpsLow1 | Metric::FpsLow01 | Metric::FrameTime => Device::Game,
             Metric::RamUsage | Metric::RamUsed => Device::Memory,
             Metric::FanSpeed => Device::Cooling,
+            Metric::DiskRead | Metric::DiskWrite | Metric::DiskActive => Device::Storage,
+            Metric::NetDown | Metric::NetUp => Device::Network,
             _ => Device::Gpu,
         }
     }
@@ -113,6 +130,11 @@ impl Metric {
             Metric::RamUsage => tr("Zajętość RAM", "RAM usage"),
             Metric::RamUsed => tr("Użyta pamięć RAM", "RAM used"),
             Metric::FanSpeed => tr("Wentylatory i AIO", "Fans & AIO"),
+            Metric::DiskRead => tr("Odczyt z dysku", "Disk read"),
+            Metric::DiskWrite => tr("Zapis na dysk", "Disk write"),
+            Metric::DiskActive => tr("Aktywność dysku", "Disk activity"),
+            Metric::NetDown => tr("Pobieranie (sieć)", "Network download"),
+            Metric::NetUp => tr("Wysyłanie (sieć)", "Network upload"),
         }
     }
 
@@ -140,6 +162,11 @@ impl Metric {
             Metric::RamUsage => "RAM",
             Metric::RamUsed => "RAM GB",
             Metric::FanSpeed => "FANS",
+            Metric::DiskRead => "DISK READ",
+            Metric::DiskWrite => "DISK WRITE",
+            Metric::DiskActive => "DISK",
+            Metric::NetDown => "DOWN",
+            Metric::NetUp => "UP",
         }
     }
 
@@ -152,6 +179,8 @@ impl Metric {
             Metric::FrameTime => " ms",
             Metric::RamUsed => " GB",
             Metric::FanSpeed => " RPM",
+            Metric::DiskRead | Metric::DiskWrite => " MB/s",
+            Metric::NetDown | Metric::NetUp => " Mb/s",
             _ => "%",
         }
     }
@@ -173,6 +202,10 @@ impl Metric {
             // Skala stala (typowy PC do gier); wykres i tak pokazuje zmiany, procent jest w RamUsage.
             Metric::RamUsed => (0.0, 64.0),
             Metric::FanSpeed => (0.0, 3000.0),
+            // Transfer nie ma naturalnego maksimum - skala pod typowy dysk SATA/NVMe przy
+            // wczytywaniu gry i lacze 1 Gb/s.
+            Metric::DiskRead | Metric::DiskWrite => (0.0, 1000.0),
+            Metric::NetDown | Metric::NetUp => (0.0, 1000.0),
             _ => (0.0, 100.0),
         }
     }
@@ -180,6 +213,7 @@ impl Metric {
     /// Czy metryka ma progi kolorow (zegary nie maja - wysoki zegar to nic zlego).
     pub fn has_thresholds(self) -> bool {
         !matches!(self, Metric::CpuClock | Metric::GpuClock | Metric::GpuMemClock | Metric::RamUsed | Metric::FanSpeed)
+            && !self.is_throughput()
     }
 
     /// Czy wieksza wartosc jest gorsza (temperatura, obciazenie). Dla FPS jest odwrotnie -
@@ -212,8 +246,18 @@ impl Metric {
             Metric::FpsLow01 => (30.0, 20.0),
             Metric::FrameTime => (25.0, 40.0),
             Metric::RamUsage => (80.0, 92.0),
+            // Dysk zajety caly czas = gra doczytuje dane (zaciecia przy wczytywaniu).
+            Metric::DiskActive => (80.0, 95.0),
             // Ilosc GB zalezy od wielkosci pamieci - kolor ostrzezenia daje RamUsage.
-            Metric::CpuClock | Metric::GpuClock | Metric::GpuMemClock | Metric::RamUsed | Metric::FanSpeed => {
+            Metric::CpuClock
+            | Metric::GpuClock
+            | Metric::GpuMemClock
+            | Metric::RamUsed
+            | Metric::FanSpeed
+            | Metric::DiskRead
+            | Metric::DiskWrite
+            | Metric::NetDown
+            | Metric::NetUp => {
                 let (_, max) = self.range();
                 (max * 2.0, max * 2.0)
             }
@@ -225,13 +269,27 @@ impl Metric {
         matches!(self, Metric::CpuClock | Metric::GpuClock | Metric::GpuMemClock)
     }
 
+    /// Czy metryka jest transferem (dysk MB/s, siec Mb/s) - bez progow, z wlasnym formatem liczby.
+    pub fn is_throughput(self) -> bool {
+        matches!(self, Metric::DiskRead | Metric::DiskWrite | Metric::NetDown | Metric::NetUp)
+    }
+
     /// Wartosc do wyswietlenia: (liczba, jednostka). Zegary od 1000 MHz w GHz
     /// (2 miejsca po przecinku, od 10 GHz - 1), ponizej 1 GHz w MHz.
+    /// Transfer od 1000 w GB/s / Gb/s, ponizej 10 z jednym miejscem po przecinku.
     pub fn display(self, value: f32) -> (String, &'static str) {
         if self.is_clock() && value >= 1000.0 {
             let ghz = value / 1000.0;
             let decimals = if ghz >= 10.0 { 1 } else { 2 };
             return (format!("{ghz:.decimals$}"), " GHz");
+        }
+        if self.is_throughput() {
+            if value >= 1000.0 {
+                let unit = if self.device() == Device::Network { " Gb/s" } else { " GB/s" };
+                return (format!("{:.2}", value / 1000.0), unit);
+            }
+            let decimals = if value < 10.0 { 1 } else { 0 };
+            return (format!("{value:.decimals$}"), self.unit());
         }
         (format!("{value:.*}", self.decimals()), self.unit())
     }
@@ -272,6 +330,16 @@ mod tests {
         assert_eq!(Metric::GpuMemClock.display_text(10701.0), "10.7 GHz");
         assert_eq!(Metric::CpuClock.display_text(800.0), "800 MHz");
         assert_eq!(Metric::CpuLoad.display_text(45.0), "45%");
+    }
+
+    #[test]
+    fn throughput_switches_to_giga_and_has_no_thresholds() {
+        assert_eq!(Metric::NetDown.display_text(940.4), "940 Mb/s");
+        assert_eq!(Metric::NetDown.display_text(1250.0), "1.25 Gb/s");
+        assert_eq!(Metric::DiskRead.display_text(3500.0), "3.50 GB/s");
+        assert_eq!(Metric::DiskWrite.display_text(0.42), "0.4 MB/s");
+        assert!(!Metric::DiskRead.has_thresholds() && Metric::DiskActive.has_thresholds());
+        assert_eq!(Metric::NetUp.device(), Device::Network);
     }
 
     #[test]

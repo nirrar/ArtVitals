@@ -3,7 +3,7 @@
 # ArtVitals
 
 **A lightweight in-game hardware and frame-rate overlay for Windows.**
-CPU · GPU · RAM · FPS & 1% lows · fans & AIO
+CPU · GPU · RAM · disk · network · FPS & 1% lows · fans & AIO
 
 [![Release](https://img.shields.io/github/v/release/nirrar/ArtVitals?label=release&color=3b82f6)](https://github.com/nirrar/ArtVitals/releases/latest)
 [![Windows 10/11](https://img.shields.io/badge/Windows-10%20%7C%2011-0ea5e9?logo=windows&logoColor=white)](#requirements)
@@ -36,7 +36,7 @@ The whole thing is **a single portable exe**, no installer.
 |---|---|
 | **Cards** | line graph with history, gauge with rings, bar, big number, a fans card with spinning rotors, and a compact one-line strip (any metrics mixed, own font size) |
 | **Frame metrics** | FPS, average FPS, 1% low, 0.1% low and a frame-by-frame frame time graph - DirectX 9-12, Vulkan and OpenGL |
-| **Sensors** | load, temperatures (incl. GPU hotspot and memory junction), clocks, power draw, VRAM, RAM, fan speeds, AIO pump and liquid temperature |
+| **Sensors** | load, temperatures (incl. GPU hotspot and memory junction), clocks, power draw, VRAM, RAM, disk read/write and activity, network download/upload, fan speeds, AIO pump and liquid temperature |
 | **Extra metrics** | add readings from the same component to any card: as a line on the graph, a separate mini graph or a plain value |
 | **Look** | color thresholds (smooth fade to yellow and red), per-card accent and background color, opacity, text size boost up to +10 pt |
 | **Settings window** | full-screen preview with zoom, grid and edge snapping; **use a game screenshot as the background** to place cards around your HUD |
@@ -74,6 +74,8 @@ are set per strip, and **Fit width** sizes it to the content.
 | **Motherboard fans** (Nuvoton NCT67xx/NCT668x, ITE IT86xx/IT87xx) | speed of every header, including an AIO pump plugged into the board | Super I/O via PawnIO |
 | **USB AIO coolers** (NZXT Kraken X/Z/2023/Elite, Corsair Commander Core/ST) | pump, fans, liquid temperature | USB HID |
 | **Game** | FPS, average FPS, 1% / 0.1% lows, frame time | ETW (like PresentMon) |
+| **Disks** | read / write MB/s, activity % - all disks or one selected | PDH (no admin needed) |
+| **Network** | download / upload Mb/s - physical adapters only, all or one selected | IP Helper (no admin needed) |
 
 > [!NOTE]
 > AMD, Intel Arc, RTX 20/30 and AIO support is ported from mature open-source projects, but not
@@ -179,7 +181,7 @@ cargo clippy --all-targets      # lint - must pass with no warnings
 | `src/metrics.rs` | metric catalog (names, units, ranges, thresholds, component) |
 | `src/widgets.rs` | card rendering on the egui painter |
 | `src/icons.rs` | Phosphor icons (font) |
-| `src/sensors/` | sensor thread: PDH, PawnIO (Intel/AMD CPU), NVML + NVAPI / ADL / IGCL (GPU), ETW (FPS), RAM |
+| `src/sensors/` | sensor thread: PDH, PawnIO (Intel/AMD CPU), NVML + NVAPI / ADL / IGCL (GPU), ETW (FPS), RAM, disks (PDH), network (IP Helper) |
 | `src/sensors/fans/` | motherboard fans (Super I/O) and AIO coolers (USB HID) |
 | `src/overlay/app.rs` | app: overlay, saving, hotkeys, tray |
 | `src/overlay/settings.rs` | settings window (screen preview, side panel, sheets) |
@@ -193,7 +195,7 @@ Changelog: [CHANGELOG.md](CHANGELOG.md).
 ## Roadmap
 
 - [x] Start with Windows (as administrator, via Task Scheduler)
-- [ ] More metrics: disks, network
+- [x] More metrics: disks, network
 - [ ] Session recording (benchmark) to CSV with an FPS and lows summary
 - [ ] Per-game card layouts
 - [ ] Version metadata in the exe

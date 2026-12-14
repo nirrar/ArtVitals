@@ -45,6 +45,12 @@ fn values_at(t: f32) -> [(Metric, f32); Metric::ALL.len()] {
         (Metric::RamUsage, RAM_USED_GB / RAM_TOTAL_GB * 100.0),
         (Metric::RamUsed, RAM_USED_GB),
         (Metric::FanSpeed, 2650.0 + 40.0 * wave(t, 16.0)),
+        // Gra doczytuje dane w tle, a w sieci leci rozmowa glosowa i aktualizacja.
+        (Metric::DiskRead, (140.0 + 120.0 * wave(t, 21.0)).max(0.0)),
+        (Metric::DiskWrite, (6.0 + 5.0 * wave(t, 22.0)).max(0.0)),
+        (Metric::DiskActive, (22.0 + 15.0 * wave(t, 23.0)).max(0.0)),
+        (Metric::NetDown, (310.0 + 140.0 * wave(t, 24.0)).max(0.0)),
+        (Metric::NetUp, (4.5 + 2.0 * wave(t, 25.0)).max(0.0)),
     ]
 }
 
@@ -94,6 +100,8 @@ fn store(data: &mut SensorData, t: f32, history_len: usize) {
     data.gpu_fan_rpm = Some(1480.0 + 40.0 * wave(t, 12.0));
     data.frame_times = frame_times_at(t).into_iter().collect();
     data.fps_process = Some("game.exe".to_owned());
+    data.disks = vec!["0 C:".to_owned(), "1 D:".to_owned()];
+    data.net_adapters = vec!["Ethernet".to_owned()];
 }
 
 impl SensorHub {

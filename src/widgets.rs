@@ -115,8 +115,10 @@ struct ExtraValue {
     legend: bool,
 }
 
-/// Etykieta (+ kropka legendy) i wartosc w jednej linii; zwraca nic - rysuje od prawej krawedzi.
-fn paint_extra_line(pc: &PaintContext<'_>, right: Pos2, extra: ExtraValue, value_size: f32, scale: f32) {
+/// Etykieta (+ kropka legendy) i wartosc w jednej linii; rysuje od prawej krawedzi.
+/// Etykieta, ktora weszlaby na glowna wartosc (lewo od `min_left`), jest pomijana -
+/// zostaje sama wartosc (np. szeroka jednostka "MB/s" przy duzej liczbie).
+fn paint_extra_line(pc: &PaintContext<'_>, right: Pos2, extra: ExtraValue, value_size: f32, scale: f32, min_left: f32) {
     let op = pc.opacity;
     let value_rect = pc.painter.text(
         right,
@@ -125,13 +127,16 @@ fn paint_extra_line(pc: &PaintContext<'_>, right: Pos2, extra: ExtraValue, value
         FontId::proportional(value_size),
         alpha(extra_color(extra.metric, extra.value), op),
     );
-    let label_rect = pc.painter.text(
-        pos2(value_rect.left() - 5.0 * scale, right.y),
-        Align2::RIGHT_CENTER,
-        extra.metric.short_label(),
-        FontId::proportional(9.0 * scale),
-        alpha(TEXT_MUTED, op),
-    );
+    let label_font = FontId::proportional(9.0 * scale);
+    let label_width =
+        pc.painter.layout_no_wrap(extra.metric.short_label().to_owned(), label_font.clone(), TEXT_MUTED).size().x;
+    let label_right = value_rect.left() - 5.0 * scale;
+    let legend_room = if extra.legend { 10.0 * scale } else { 0.0 };
+    let label_rect = if label_right - label_width - legend_room >= min_left {
+        pc.painter.text(pos2(label_right, right.y), Align2::RIGHT_CENTER, extra.metric.short_label(), label_font, alpha(TEXT_MUTED, op))
+    } else {
+        Rect::from_min_max(pos2(value_rect.left(), right.y), pos2(value_rect.left(), right.y))
+    };
     if extra.legend {
         pc.painter.circle_filled(
             pos2(label_rect.left() - 5.0 * scale, right.y),
@@ -143,16 +148,17 @@ fn paint_extra_line(pc: &PaintContext<'_>, right: Pos2, extra: ExtraValue, value
 
 /// Kolumna dodatkowych metryk wyrownana do prawej: jedna = na wysokosci glownej liczby,
 /// kilka = wiersze od gory (tyle, ile sie zmiesci).
-fn paint_extras_column(pc: &PaintContext<'_>, area: Rect, extras: &[ExtraValue], value_center_y: f32, scale: f32) {
+/// `min_left` - prawa krawedz glownej wartosci, na ktora etykiety nie moga wejsc.
+fn paint_extras_column(pc: &PaintContext<'_>, area: Rect, extras: &[ExtraValue], value_center_y: f32, scale: f32, min_left: f32) {
     match extras {
         [] => {}
-        [extra] => paint_extra_line(pc, pos2(area.right(), value_center_y), *extra, 12.0 * scale, scale),
+        [extra] => paint_extra_line(pc, pos2(area.right(), value_center_y), *extra, 12.0 * scale, scale, min_left),
         extras => {
             let line_h = 13.0 * scale;
             let max_lines = ((area.height() / line_h).floor() as usize).max(1);
             for (i, extra) in extras.iter().take(max_lines).enumerate() {
                 let y = area.top() + line_h * (i as f32 + 0.5);
-                paint_extra_line(pc, pos2(area.right(), y), *extra, 10.5 * scale, scale);
+                paint_extra_line(pc, pos2(area.right(), y), *extra, 10.5 * scale, scale, min_left);
             }
         }
     }
@@ -775,19 +781,22 @@ fn paint_header(
         FontId::proportional(value_size),
         alpha(color, op),
     );
+    let mut value_right = value_rect.right();
     if values.primary.is_some() {
-        pc.painter.text(
+        let unit_rect = pc.painter.text(
             pos2(value_rect.right() + 1.0, value_rect.bottom() - 2.0 * scale),
             Align2::LEFT_BOTTOM,
             display_unit(widget.metric, values.primary),
             FontId::proportional(value_size * 0.6),
             alpha(color, op),
         );
+        value_right = unit_rect.right();
     }
 
     if show_extras && widget.value_grid_rows() == 0 {
         let column = Rect::from_min_max(pos2(area.center().x, area.top()), pos2(area.right(), area.top() + header_h));
-        paint_extras_column(pc, column, &value_extras(widget, values), value_rect.center().y, scale);
+        let min_left = value_right + 6.0 * scale;
+        paint_extras_column(pc, column, &value_extras(widget, values), value_rect.center().y, scale, min_left);
     }
 
     area.top() + header_h
@@ -906,8 +915,9 @@ fn paint_number_card(
             alpha(color, op),
         );
     }
+    // Dodatki w wierszu tytulu, nad duza liczba - nie koliduja z nia.
     let column = Rect::from_min_max(pos2(area.center().x, area.top()), pos2(area.right(), bottom));
-    paint_extras_column(pc, column, &value_extras(widget, values), area.top() + 7.0 * text, text);
+    paint_extras_column(pc, column, &value_extras(widget, values), area.top() + 7.0 * text, text, f32::NEG_INFINITY);
     if footer_h > 0.0 {
         let footer = Rect::from_min_max(pos2(area.left(), area.bottom() - footer_h), area.max);
         paint_footer(pc, footer, widget, values, text);

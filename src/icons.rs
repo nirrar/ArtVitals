@@ -21,6 +21,8 @@ const LIGHTNING: char = '\u{e2de}';
 const FAN: char = '\u{e9f2}';
 const GAME_CONTROLLER: char = '\u{e26e}';
 const TIMER: char = '\u{e492}';
+const HARD_DRIVE: char = '\u{e29e}';
+const NETWORK: char = '\u{edde}';
 pub const GEAR: char = '\u{e272}';
 pub const CHECK: char = '\u{e182}';
 
@@ -54,5 +56,7 @@ pub fn glyph(icon: WidgetIcon) -> Option<char> {
         WidgetIcon::Fan => Some(FAN),
         WidgetIcon::GameController => Some(GAME_CONTROLLER),
         WidgetIcon::Timer => Some(TIMER),
+        WidgetIcon::Disk => Some(HARD_DRIVE),
+        WidgetIcon::Network => Some(NETWORK),
     }
 }

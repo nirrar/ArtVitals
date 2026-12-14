@@ -1372,6 +1372,29 @@ impl OverlayApp {
             });
         });
 
+        let (disks, adapters) = {
+            let data = self.sensors.lock();
+            (data.disks.clone(), data.net_adapters.clone())
+        };
+        ui_kit::group(
+            ui,
+            pal,
+            Some(tr("Dysk i sieć", "Disk & network")),
+            Some(tr(
+                "Z którego dysku i karty sieciowej pochodzą metryki dysku i sieci. „Wszystkie” sumuje transfer; sieć liczy tylko karty fizyczne, bez wirtualnych (VPN, Hyper-V, WSL).",
+                "Which disk and network adapter the disk and network metrics come from. \"All\" sums the transfer; network counts physical adapters only, without virtual ones (VPN, Hyper-V, WSL).",
+            )),
+            |ui| {
+                ui_kit::row(ui, pal, tr("Dysk", "Disk"), |ui| {
+                    timing |= device_combo(ui, "disk_device", &mut self.config.disk, &disks);
+                });
+                ui_kit::divider(ui, pal);
+                ui_kit::row(ui, pal, tr("Karta sieciowa", "Network adapter"), |ui| {
+                    timing |= device_combo(ui, "network_adapter", &mut self.config.network_adapter, &adapters);
+                });
+            },
+        );
+
         ui_kit::group(
             ui,
             pal,
@@ -1954,4 +1977,32 @@ fn paint_pin_badge(painter: &egui::Painter, center: Pos2, color: Color32) {
     painter.rect_filled(body, CornerRadius::same(1), color);
     let shackle = Rect::from_center_size(center + vec2(0.0, -2.0), vec2(4.5, 5.5));
     painter.rect_stroke(shackle, CornerRadius::same(2), Stroke::new(1.3, color), StrokeKind::Middle);
+}
+
+/// Lista wyboru urzadzenia (dysk / karta sieciowa): "Wszystkie" (pusty napis) albo jedno z `options`.
+/// Wybrane urzadzenie, ktorego teraz nie ma (odlaczone), zostaje na liscie z dopiskiem.
+fn device_combo(ui: &mut egui::Ui, id: &str, selected: &mut String, options: &[String]) -> bool {
+    let all = tr("Wszystkie", "All");
+    let missing = !selected.is_empty() && !options.contains(selected);
+    let current = selected.clone();
+    let label = |name: &str| {
+        if name.is_empty() {
+            all.to_owned()
+        } else if missing && name == current {
+            format!("{name} ({})", tr("niedostępny", "unavailable"))
+        } else {
+            name.to_owned()
+        }
+    };
+    let mut changed = false;
+    egui::ComboBox::from_id_salt(id).selected_text(label(&current)).show_ui(ui, |ui| {
+        let extra = missing.then_some(current.as_str());
+        for name in std::iter::once("").chain(options.iter().map(String::as_str)).chain(extra) {
+            if ui.selectable_label(current == name, label(name)).clicked() && current != name {
+                *selected = name.to_owned();
+                changed = true;
+            }
+        }
+    });
+    changed
 }

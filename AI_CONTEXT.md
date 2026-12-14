@@ -8,7 +8,9 @@ historia zmian: [CHANGELOG.md](CHANGELOG.md).
 Rust, Windows. Przezroczysty overlay (eframe 0.37, renderer **glow**) nad grą w trybie Borderless,
 zawsze click-through; konfiguracja w osobnym oknie (drugi viewport egui, tryb immediate).
 Czujniki własne, bez zewnętrznych programów: PDH, PawnIO (MSR Intel), NVML + NVAPI, ETW (FPS),
-GlobalMemoryStatusEx (RAM).
+GlobalMemoryStatusEx (RAM), PDH `PhysicalDisk(*)` (dyski), `GetIfTable2` (sieć).
+Wybrany dysk / karta sieciowa (`Config::disk`, `network_adapter`, pusty = suma) idą do wątku
+czujników przez `SensorTiming`; listy do wyboru publikuje wątek w `SensorData::disks` / `net_adapters`.
 
 Powiększenie tekstu (`font_boost`): globalna skala tekstu w `config::text_scale()` (atomik, bo rozmiary
 kart liczone są w wielu miejscach bez `Config`). Ustawiana tylko przez `Config::sanitize` i

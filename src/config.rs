@@ -158,6 +158,10 @@ pub enum WidgetIcon {
     Fan,
     GameController,
     Timer,
+    /// Dysk (transfer, aktywnosc).
+    Disk,
+    /// Siec.
+    Network,
 }
 
 /// Jak pokazac dodatkowa metryke na karcie typu "Wykres".
@@ -217,7 +221,7 @@ impl From<ExtraMetricRepr> for ExtraMetric {
 }
 
 impl WidgetIcon {
-    pub const ALL: [WidgetIcon; 11] = [
+    pub const ALL: [WidgetIcon; 13] = [
         WidgetIcon::None,
         WidgetIcon::Cpu,
         WidgetIcon::Gpu,
@@ -229,6 +233,8 @@ impl WidgetIcon {
         WidgetIcon::Fan,
         WidgetIcon::GameController,
         WidgetIcon::Timer,
+        WidgetIcon::Disk,
+        WidgetIcon::Network,
     ];
 
     pub fn label(self) -> &'static str {
@@ -244,6 +250,8 @@ impl WidgetIcon {
             WidgetIcon::Fan => tr("Wentylator", "Fan"),
             WidgetIcon::GameController => tr("Pad (FPS)", "Gamepad (FPS)"),
             WidgetIcon::Timer => tr("Stoper (czas klatki)", "Stopwatch (frame time)"),
+            WidgetIcon::Disk => tr("Dysk", "Disk"),
+            WidgetIcon::Network => tr("Sieć", "Network"),
         }
     }
 }
@@ -574,6 +582,10 @@ pub fn default_accent(metric: Metric) -> [u8; 3] {
         Metric::FrameTime => [120, 226, 84],
         Metric::RamUsage | Metric::RamUsed => [64, 200, 255],
         Metric::FanSpeed => [90, 200, 255],
+        Metric::DiskRead | Metric::DiskActive => [255, 170, 90],
+        Metric::DiskWrite => [236, 120, 200],
+        Metric::NetDown => [90, 210, 255],
+        Metric::NetUp => [120, 226, 84],
     }
 }
 
@@ -591,6 +603,8 @@ pub fn default_icon(metric: Metric) -> WidgetIcon {
         Metric::FrameTime => WidgetIcon::Timer,
         Metric::RamUsage | Metric::RamUsed => WidgetIcon::Memory,
         Metric::FanSpeed => WidgetIcon::Fan,
+        Metric::DiskRead | Metric::DiskWrite | Metric::DiskActive => WidgetIcon::Disk,
+        Metric::NetDown | Metric::NetUp => WidgetIcon::Network,
     }
 }
 
@@ -624,6 +638,10 @@ pub struct Config {
     pub preview_background: String,
     /// Jezyk interfejsu: auto (wedlug Windows), pl, en.
     pub language: LanguageSetting,
+    /// Dysk dla metryk dysku - nazwa instancji PDH (np. "0 C:"); pusty = suma wszystkich.
+    pub disk: String,
+    /// Karta sieciowa dla metryk sieci (nazwa, np. "Ethernet"); pusty = suma kart fizycznych.
+    pub network_adapter: String,
     pub widgets: Vec<WidgetConfig>,
 }
 
@@ -647,6 +665,8 @@ impl Default for Config {
             panel_theme: PanelTheme::Dark,
             preview_background: String::new(),
             language: LanguageSetting::Auto,
+            disk: String::new(),
+            network_adapter: String::new(),
             widgets: default_widgets(),
         }
     }
@@ -667,6 +687,9 @@ pub fn suggested_widget(id: u64, metric: Metric, kind: WidgetKind, pos: [f32; 2]
             .with_extra(Metric::FpsLow1, ExtraChart::Value),
         // Karta RAM: procent zajetosci + ile GB uzyte.
         Metric::RamUsage => widget.with_extra(Metric::RamUsed, ExtraChart::Value),
+        // Dysk i siec: odczyt z zapisem / pobieranie z wysylaniem na jednym wykresie.
+        Metric::DiskRead => widget.with_extra(Metric::DiskWrite, ExtraChart::Line),
+        Metric::NetDown => widget.with_extra(Metric::NetUp, ExtraChart::Line),
         _ => widget,
     };
     // Pasek kompaktowy w jednym wierszu miesci wiecej: zegar przy CPU, VRAM przy GPU.
@@ -702,6 +725,8 @@ impl Config {
             interval_ms: self.sample_interval_ms,
             history_len: self.history_len(),
             fps_window_ms: u64::from(self.fps_stats_seconds) * 1000,
+            disk: self.disk.clone(),
+            network_adapter: self.network_adapter.clone(),
         }
     }
 

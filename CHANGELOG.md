@@ -8,6 +8,19 @@ Wersjonowanie semantyczne (`MAJOR.MINOR.PATCH`), numer w `Cargo.toml`:
 Wersja jest widoczna w oknie konfiguracji (przy tytule), w podpowiedzi ikony w zasobniku
 i w pierwszej linii `overlay.log` (obok exe w wersji portable albo w `%APPDATA%\ArtVitals`).
 
+## [0.9.0] - 2026-12-14
+### Dodane
+- Metryki dysku: odczyt i zapis (MB/s, od 1000 w GB/s) oraz aktywność dysku w % (jak „Aktywny czas”
+  w Menedżerze zadań). Źródło: liczniki PDH `PhysicalDisk`, bez uprawnień administratora.
+- Metryki sieci: pobieranie i wysyłanie (Mb/s, od 1000 w Gb/s). Liczone tylko karty fizyczne
+  (bez VPN, Hyper-V, WSL), żeby ruch nie był liczony podwójnie. Źródło: `GetIfTable2`.
+- „Ogólne → Dysk i sieć”: wybór dysku i karty sieciowej („Wszystkie” = suma). Odłączone urządzenie
+  zostaje na liście jako niedostępne. Nowe pola w `config.toml`: `disk`, `network_adapter`.
+- Ikony kart „Dysk” i „Sieć”. Nowa karta dysku od razu z zapisem na wykresie, karta sieci z wysyłaniem.
+### Poprawione
+- Etykieta dodatkowej metryki w nagłówku karty nachodziła na główną wartość przy szerokiej jednostce
+  (np. „163 MB/s”). Gdy brakuje miejsca, etykieta jest pomijana - zostaje kropka legendy i wartość.
+
 ## [0.8.1] - 2026-12-10
 ### Poprawione
 - Wysokie zużycie CPU przy uruchomieniu jako administrator: FPS był mierzony także dla przeglądarek

@@ -11,12 +11,14 @@ mod cpu_load;
 mod cpu_temp;
 #[cfg(debug_assertions)]
 mod demo;
+mod disk;
 pub mod fans;
 pub mod fps;
 mod gpu;
 mod gpu_amd;
 mod gpu_intel;
 mod memory;
+mod network;
 mod nvapi;
 mod pawnio;
 
@@ -47,6 +49,10 @@ pub struct SensorData {
     pub frame_times: VecDeque<f32>,
     /// Plik exe gry, ktorej klatki sa mierzone.
     pub fps_process: Option<String>,
+    /// Dyski fizyczne do wyboru (nazwy instancji PDH, np. "0 C:").
+    pub disks: Vec<String>,
+    /// Polaczone karty sieciowe do wyboru (np. "Ethernet").
+    pub net_adapters: Vec<String>,
     /// Problemy z inicjalizacja zrodel: (zrodlo, opis).
     pub issues: Vec<(&'static str, String)>,
 }
@@ -97,12 +103,16 @@ impl SensorData {
 /// Jak czesto odswiezany jest wykres czasu klatki (~30 Hz), niezaleznie od interwalu odczytow.
 const FRAME_GRAPH_REFRESH: Duration = Duration::from_millis(33);
 
-/// Ustawienia czasowe watku czujnikow (z konfiguracji).
-#[derive(Debug, Clone, Copy)]
+/// Ustawienia watku czujnikow (z konfiguracji): czasy i wybrane urzadzenia.
+#[derive(Debug, Clone)]
 pub struct SensorTiming {
     pub interval_ms: u64,
     pub history_len: usize,
     pub fps_window_ms: u64,
+    /// Dysk dla metryk dysku (pusty = suma wszystkich).
+    pub disk: String,
+    /// Karta sieciowa dla metryk sieci (pusty = suma kart fizycznych).
+    pub network_adapter: String,
 }
 
 #[derive(Clone)]
@@ -115,6 +125,8 @@ pub struct SensorHub {
     /// Czy ktos oglada wykres czasu klatki (overlay widoczny z taka karta albo okno konfiguracji).
     /// Bez tego wykres klatek nie jest odswiezany ~30 razy na sekunde - wystarcza zwykly interwal.
     frame_graph_wanted: Arc<AtomicBool>,
+    /// Wybrany (dysk, karta sieciowa) - czytane raz na odczyt, wiec zwykly Mutex wystarcza.
+    devices: Arc<Mutex<(String, String)>>,
     stop: Arc<AtomicBool>,
 }
 
@@ -126,6 +138,7 @@ impl SensorHub {
             history_len: Arc::new(AtomicUsize::new(timing.history_len)),
             fps_window_ms: Arc::new(AtomicU64::new(timing.fps_window_ms)),
             frame_graph_wanted: Arc::new(AtomicBool::new(true)),
+            devices: Arc::new(Mutex::new((timing.disk, timing.network_adapter))),
             stop: Arc::new(AtomicBool::new(false)),
         };
         let worker = hub.clone();
@@ -147,6 +160,7 @@ impl SensorHub {
         self.interval_ms.store(timing.interval_ms, Ordering::Relaxed);
         self.history_len.store(timing.history_len, Ordering::Relaxed);
         self.fps_window_ms.store(timing.fps_window_ms, Ordering::Relaxed);
+        *self.devices.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = (timing.disk, timing.network_adapter);
     }
 
     pub fn set_frame_graph_wanted(&self, wanted: bool) {
@@ -175,6 +189,8 @@ impl SensorHub {
             issues.push((tr("Hotspot i temperatura pamięci GPU", "GPU hotspot & memory temperature"), issue));
         }
         let mut fps_monitor = fps::FpsMonitor::start().map_err(|err| issues.push((tr("Pomiar FPS", "FPS measurement"), err))).ok();
+        let mut disk_sensor = disk::DiskSensor::new().map_err(|err| issues.push((tr("Dyski", "Disks"), err))).ok();
+        let mut network_sensor = network::NetworkSensor::default();
         let (mut fan_monitor, fan_issues) = fans::FanMonitor::new();
         issues.extend(fan_issues);
         for (source, issue) in &issues {
@@ -193,6 +209,9 @@ impl SensorHub {
             let cpu_power = cpu_temp.as_mut().and_then(|s| s.read_power());
             let gpu_reading = gpu.as_ref().map(|g| g.read()).unwrap_or_default();
             let ram = memory::read();
+            let (disk_name, adapter_name) = self.devices.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
+            let disk = disk_sensor.as_mut().map(|s| s.read(&disk_name)).unwrap_or_default();
+            let net = network_sensor.read(&adapter_name);
             let fan_snapshot = fan_monitor.read();
             let fastest_fan = fan_snapshot.fans.iter().filter_map(|f| f.rpm).reduce(f32::max);
             // Sredni FPS i lows z ostatnich N sekund (ustawienie "Okno sredniej i lows").
@@ -229,6 +248,11 @@ impl SensorHub {
                     (Metric::RamUsage, ram.usage_pct),
                     (Metric::RamUsed, ram.used_gb),
                     (Metric::FanSpeed, fastest_fan.or(gpu_reading.fan_rpm)),
+                    (Metric::DiskRead, disk.read_mb_s),
+                    (Metric::DiskWrite, disk.write_mb_s),
+                    (Metric::DiskActive, disk.active_pct),
+                    (Metric::NetDown, net.down_mbit_s),
+                    (Metric::NetUp, net.up_mbit_s),
                 ];
                 for (metric, value) in values {
                     data.push(metric, value, history_len);
@@ -240,6 +264,8 @@ impl SensorHub {
                 data.gpu_fan_rpm = gpu_reading.fan_rpm;
                 data.frame_times = frames.recent_frames.into_iter().collect();
                 data.fps_process = frames.process;
+                data.disks = disk.disks;
+                data.net_adapters = net.adapters;
             }
             ctx.request_repaint();
 
