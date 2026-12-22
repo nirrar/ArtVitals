@@ -95,6 +95,11 @@ impl Metric {
         Self::ALL.iter().position(|m| *m == self).expect("kazda metryka jest w ALL")
     }
 
+    /// Stala nazwa metryki, jak w config.toml (np. `cpu_load`) - naglowki CSV i klucze raportu.
+    pub fn key(self) -> String {
+        toml::Value::try_from(self).ok().and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default()
+    }
+
     pub fn device(self) -> Device {
         match self {
             Metric::CpuLoad | Metric::CpuTemp | Metric::CpuClock | Metric::CpuPower => Device::Cpu,
@@ -315,6 +320,11 @@ mod tests {
         for (i, metric) in Metric::ALL.iter().enumerate() {
             assert_eq!(metric.index(), i);
         }
+    }
+
+    #[test]
+    fn keys_match_config_names() {
+        assert_eq!((Metric::CpuLoad.key(), Metric::FpsLow01.key()), ("cpu_load".to_owned(), "fps_low01".to_owned()));
     }
 
     #[test]

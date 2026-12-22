@@ -8,6 +8,25 @@ Wersjonowanie semantyczne (`MAJOR.MINOR.PATCH`), numer w `Cargo.toml`:
 Wersja jest widoczna w oknie konfiguracji (przy tytule), w podpowiedzi ikony w zasobniku
 i w pierwszej linii `overlay.log` (obok exe w wersji portable albo w `%APPDATA%\ArtVitals`).
 
+## [0.10.0] - 2026-12-22
+### Dodane
+- **Nagrywanie sesji z raportem HTML.** Start i stop skrótem `Ctrl+Shift+F9` (do zmiany w „Ogólne”), z menu
+  zasobnika albo z okna konfiguracji. Na górze ekranu widać znacznik `REC` z czasem, a po zapisie krótkie
+  podsumowanie. Raport to jeden plik działający offline: średni FPS i lows, wykres FPS i każdej klatki,
+  histogram, zacięcia, obciążenie, temperatury, moc, zegary, pamięć, dysk, sieć, wnioski i tabele.
+  Zaznaczenie fragmentu przelicza całą stronę. Jasny i ciemny motyw, wydruk do PDF.
+- Obok raportu pliki CSV: metryki co odczyt, każda klatka (`-frames.csv`) i wspólny `summary.csv`.
+  Każda sesja ma własny folder `recordings\<gra>-<data>_<godzina>` obok `config.toml`.
+- „Ogólne → Długość nagrania”: automatyczny koniec po 30 s, 1, 2 albo 5 min. Bez limitu nagranie kończy
+  skrót albo zamknięcie gry; przy zamykaniu ArtVitals trwające nagranie jest zapisywane.
+- „Ogólne → Generator klatek” (domyślnie wyłączone): dla gier z DLSS / FSR Frame Generation. Klatki, które
+  przychodzą parami (długa i bardzo krótka), są wyrównywane, więc 1% i 0.1% low na kartach i w raporcie nie są
+  zaniżone. Raport pokazuje też FPS bez generatora. Plik `-frames.csv` zawsze zawiera surowe czasy.
+- Nowe pola w `config.toml`: `record_hotkey`, `record_seconds`, `frame_generation`.
+### Poprawione
+- Znaczniki czasu klatek z ETW były w innym zegarze niż reszta pomiaru, przez co gra, która przestała
+  wyświetlać klatki, nie wypadała z pomiaru FPS po 2 s.
+
 ## [0.9.1] - 2026-12-22
 ### Poprawione
 - Overlay niewidoczny w niektórych grach (np. The Outer Worlds 2) mimo trybu bez ramki: system spychał

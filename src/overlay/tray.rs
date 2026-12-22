@@ -1,4 +1,4 @@
-//! Ikona w zasobniku systemowym z menu: konfiguracja, pokaz/ukryj overlay, zamknij program.
+//! Ikona w zasobniku systemowym z menu: konfiguracja, pokaz/ukryj overlay, nagrywanie, zamknij program.
 //!
 //! Ikona musi powstac w watku z petla komunikatow Win32 (glowny watek eframe).
 //! Zdarzenia menu i klikniecia ikony trafiaja do kolejki i budza UI przez `request_repaint`.
@@ -18,6 +18,8 @@ use crate::i18n::{Lang, tr};
 pub enum TrayCommand {
     OpenSettings,
     ToggleOverlay,
+    ToggleRecording,
+    OpenReport,
     Quit,
 }
 
@@ -25,9 +27,12 @@ pub struct Tray {
     _icon: TrayIcon,
     settings_item: MenuItem,
     overlay_item: CheckMenuItem,
+    record_item: MenuItem,
+    report_item: MenuItem,
     quit_item: MenuItem,
     commands: Arc<Mutex<Vec<TrayCommand>>>,
     shown_overlay_state: Option<bool>,
+    shown_recording: bool,
     /// Jezyk, w ktorym sa teraz napisy menu.
     shown_lang: Lang,
 }
@@ -40,6 +45,14 @@ fn overlay_text() -> &'static str {
     tr("Overlay widoczny w grze", "Overlay visible in game")
 }
 
+fn record_text(recording: bool) -> &'static str {
+    if recording { tr("Zakończ nagrywanie", "Stop recording") } else { tr("Nagrywaj sesję", "Record session") }
+}
+
+fn report_text() -> &'static str {
+    tr("Otwórz ostatni raport", "Open last report")
+}
+
 fn quit_text() -> &'static str {
     tr("Zamknij program", "Quit")
 }
@@ -48,11 +61,16 @@ impl Tray {
     pub fn new(ctx: &egui::Context) -> Option<Self> {
         let settings_item = MenuItem::new(settings_text(), true, None);
         let overlay_item = CheckMenuItem::new(overlay_text(), true, true, None);
+        let record_item = MenuItem::new(record_text(false), true, None);
+        let report_item = MenuItem::new(report_text(), true, None);
         let quit_item = MenuItem::new(quit_text(), true, None);
         let menu = Menu::new();
         let appended = menu.append_items(&[
             &settings_item,
             &overlay_item,
+            &PredefinedMenuItem::separator(),
+            &record_item,
+            &report_item,
             &PredefinedMenuItem::separator(),
             &quit_item,
         ]);
@@ -75,9 +93,11 @@ impl Tray {
         };
 
         let commands = Arc::new(Mutex::new(Vec::new()));
-        let ids: [(MenuId, TrayCommand); 3] = [
+        let ids: [(MenuId, TrayCommand); 5] = [
             (settings_item.id().clone(), TrayCommand::OpenSettings),
             (overlay_item.id().clone(), TrayCommand::ToggleOverlay),
+            (record_item.id().clone(), TrayCommand::ToggleRecording),
+            (report_item.id().clone(), TrayCommand::OpenReport),
             (quit_item.id().clone(), TrayCommand::Quit),
         ];
         let queue = commands.clone();
@@ -108,9 +128,12 @@ impl Tray {
             _icon: icon,
             settings_item,
             overlay_item,
+            record_item,
+            report_item,
             quit_item,
             commands,
             shown_overlay_state: None,
+            shown_recording: false,
             shown_lang: crate::i18n::current(),
         })
     }
@@ -127,12 +150,22 @@ impl Tray {
         }
     }
 
+    /// Pozycja nagrywania zmienia napis miedzy startem a stopem.
+    pub fn sync_recording(&mut self, recording: bool) {
+        if self.shown_recording != recording {
+            self.record_item.set_text(record_text(recording));
+            self.shown_recording = recording;
+        }
+    }
+
     /// Podmienia napisy menu po zmianie jezyka interfejsu.
     pub fn sync_language(&mut self) {
         let lang = crate::i18n::current();
         if self.shown_lang != lang {
             self.settings_item.set_text(settings_text());
             self.overlay_item.set_text(overlay_text());
+            self.record_item.set_text(record_text(self.shown_recording));
+            self.report_item.set_text(report_text());
             self.quit_item.set_text(quit_text());
             self.shown_lang = lang;
         }

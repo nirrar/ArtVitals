@@ -25,7 +25,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{
-    CloseHandle, ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, ERROR_SUCCESS, HWND, LPARAM, RECT,
+    CloseHandle, ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, ERROR_SUCCESS, HWND, LPARAM, RECT, STILL_ACTIVE,
 };
 use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
 use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONULL, MONITORINFO, MonitorFromWindow};
@@ -34,12 +34,12 @@ use windows::Win32::System::Diagnostics::Etw::{
     EVENT_CONTROL_CODE_ENABLE_PROVIDER, EVENT_ENABLE_PROPERTY_IGNORE_KEYWORD_0, EVENT_FILTER_DESCRIPTOR,
     EVENT_FILTER_TYPE_EVENT_ID, EVENT_HEADER_FLAG_32_BIT_HEADER, EVENT_RECORD, EVENT_TRACE_CONTROL_STOP,
     EVENT_TRACE_LOGFILEW, EVENT_TRACE_PROPERTIES, EVENT_TRACE_REAL_TIME_MODE, EnableTraceEx2, OpenTraceW,
-    PROCESS_TRACE_MODE_EVENT_RECORD, PROCESS_TRACE_MODE_REAL_TIME, PROCESSTRACE_HANDLE, ProcessTrace, StartTraceW,
+    PROCESS_TRACE_MODE_EVENT_RECORD, PROCESS_TRACE_MODE_RAW_TIMESTAMP, PROCESS_TRACE_MODE_REAL_TIME, PROCESSTRACE_HANDLE, ProcessTrace, StartTraceW,
     TRACE_LEVEL_INFORMATION, WNODE_FLAG_TRACED_GUID,
 };
 use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
 use windows::Win32::System::Threading::{
-    OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
+    GetExitCodeProcess, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GWL_EXSTYLE, GWL_STYLE, GetForegroundWindow, GetShellWindow, GetWindowLongW, GetWindowRect,
@@ -338,7 +338,10 @@ impl FpsMonitor {
             Context: Arc::as_ptr(&frame_log) as *mut c_void,
             ..Default::default()
         };
-        logfile.Anonymous1.ProcessTraceMode = PROCESS_TRACE_MODE_REAL_TIME | PROCESS_TRACE_MODE_EVENT_RECORD;
+        // RAW_TIMESTAMP: znaczniki zdarzen w QPC. Bez tej flagi ETW przelicza je na czas systemowy
+        // (FILETIME), ktorego nie da sie porownac z `QueryPerformanceCounter`.
+        logfile.Anonymous1.ProcessTraceMode =
+            PROCESS_TRACE_MODE_REAL_TIME | PROCESS_TRACE_MODE_EVENT_RECORD | PROCESS_TRACE_MODE_RAW_TIMESTAMP;
         logfile.Anonymous2.EventRecordCallback = Some(on_event);
         let trace = unsafe { OpenTraceW(&mut logfile) };
         if trace.Value == u64::MAX {
@@ -365,10 +368,19 @@ impl FpsMonitor {
     }
 
     /// Pomiar dla aktywnej gry; `window_s` - okno sredniego FPS i lows (jak historia wykresu).
-    pub fn read(&mut self, window_s: f64) -> FpsReading {
-        let Some(measured) = self.measured_frames(None) else {
+    /// `frame_generation` - wyrownanie klatek z generatora (`even_out_generated`).
+    pub fn read(&mut self, window_s: f64, frame_generation: bool) -> FpsReading {
+        let Some(mut measured) = self.measured_frames(None) else {
             return FpsReading::default();
         };
+        if frame_generation {
+            // Bufor siega 10 minut - wyrownujemy tylko to, co wchodzi do statystyk.
+            let keep = (window_s.max(CURRENT_WINDOW_S) * measured.frequency) as i64;
+            let end = measured.frames.last().map_or(0, |(t, _)| *t);
+            let skip = measured.frames.partition_point(|(t, _)| end - t > keep);
+            measured.frames.drain(..skip);
+            even_out_measured(&mut measured.frames);
+        }
         let mut reading = compute_stats(&measured.frames, measured.now, measured.frequency, window_s);
         reading.process = Some(self.process_name(measured.pid));
         reading
@@ -376,8 +388,11 @@ impl FpsMonitor {
 
     /// Same ostatnie czasy klatek do wykresu - tanie, wolane ~30 razy na sekunde,
     /// zeby wykres czasu klatki przesuwal sie plynnie, a nie skokami co interwal odczytu.
-    pub fn recent_frames(&mut self) -> Option<Vec<f32>> {
-        let measured = self.measured_frames(Some(FRAME_GRAPH_LEN))?;
+    pub fn recent_frames(&mut self, frame_generation: bool) -> Option<Vec<f32>> {
+        let mut measured = self.measured_frames(Some(FRAME_GRAPH_LEN))?;
+        if frame_generation {
+            even_out_measured(&mut measured.frames);
+        }
         Some(measured.frames.into_iter().map(|(_, ms)| ms).collect())
     }
 
@@ -428,6 +443,52 @@ impl FpsMonitor {
 
     fn process_name(&mut self, pid: u32) -> String {
         self.names.entry(pid).or_insert_with(|| process_exe_name(pid).unwrap_or_else(|| format!("PID {pid}"))).clone()
+    }
+}
+
+fn even_out_measured(frames: &mut [(i64, f32)]) {
+    let times: Vec<f32> = frames.iter().map(|(_, ms)| *ms).collect();
+    for (frame, (ms, _)) in frames.iter_mut().zip(even_out_generated(&times)) {
+        frame.1 = ms;
+    }
+}
+
+/// Klatki do nagrania sesji - czytane z tego samego bufora co karty.
+impl crate::recording::FrameSource for FpsMonitor {
+    fn game(&self) -> Option<(u32, String)> {
+        let pid = self.last_measured?;
+        Some((pid, self.names.get(&pid).cloned().unwrap_or_else(|| format!("PID {pid}"))))
+    }
+
+    fn frames_since(&self, pid: u32, after: i64) -> Vec<(i64, f32)> {
+        let Ok(log) = self.frame_log.lock() else { return Vec::new() };
+        let Some(process) = log.processes.get(&pid) else { return Vec::new() };
+        let new = process.frames.iter().rev().take_while(|(t, _)| *t > after).count();
+        process.frames.iter().skip(process.frames.len() - new).copied().collect()
+    }
+
+    fn now(&self) -> i64 {
+        let mut now = 0i64;
+        let _ = unsafe { QueryPerformanceCounter(&mut now) };
+        now
+    }
+
+    fn frequency(&self) -> f64 {
+        self.frame_log.lock().map_or(1.0, |log| log.qpc_frequency)
+    }
+
+    fn is_running(&self, pid: u32) -> bool {
+        unsafe {
+            let handle = match OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) {
+                Ok(handle) => handle,
+                // Brak dostepu = proces istnieje (np. chroniony przez anti-cheat).
+                Err(err) => return err.code() == ERROR_ACCESS_DENIED.to_hresult(),
+            };
+            let mut code = 0u32;
+            let read = GetExitCodeProcess(handle, &mut code);
+            let _ = CloseHandle(handle);
+            read.is_err() || code == STILL_ACTIVE.0 as u32
+        }
     }
 }
 
@@ -538,6 +599,56 @@ fn process_exe_name(pid: u32) -> Option<String> {
     }
 }
 
+/// Ile klatek wokol siebie decyduje, czy dziala generator klatek.
+const GENERATED_CHUNK: usize = 240;
+/// Klatka krotsza niz ta czesc zwyklej (90. percentyl) to klatka z generatora.
+const GENERATED_RATIO: f32 = 0.3;
+/// Jaka czesc klatek musi tak wygladac, zeby uznac, ze generator dziala.
+const GENERATED_MIN_SHARE: f32 = 0.2;
+/// Najwiecej klatek z generatora na jedna policzona przez gre (Multi Frame Generation x4).
+const GENERATED_MAX_PER_FRAME: usize = 3;
+
+/// Wyrownuje klatki z generatora (DLSS/FSR Frame Generation). Gra oddaje je seriami: policzona klatka
+/// po np. 17 ms i zaraz za nia wygenerowana po 0,3 ms, a sterownik wyswietla je w rownych odstepach.
+/// Czas serii jest dzielony po rowno. Wynik dla kazdej klatki: (czas w ms, czy policzyla ja gra).
+/// Fragmenty bez takiego wzorca zostaja bez zmian.
+pub fn even_out_generated(times: &[f32]) -> Vec<(f32, bool)> {
+    let mut out: Vec<(f32, bool)> = times.iter().map(|ms| (*ms, true)).collect();
+    // Prog liczony lokalnie - FPS w menu i w grze moga sie roznic kilkukrotnie.
+    for start in (0..times.len()).step_by(GENERATED_CHUNK) {
+        let end = (start + GENERATED_CHUNK).min(times.len());
+        let around = &times[start.saturating_sub(GENERATED_CHUNK / 2)..(end + GENERATED_CHUNK / 2).min(times.len())];
+        let mut sorted = around.to_vec();
+        sorted.sort_by(f32::total_cmp);
+        let limit = percentile(&sorted, 0.9).unwrap_or(0.0) * GENERATED_RATIO;
+        let short = sorted.partition_point(|ms| *ms < limit);
+        if short as f32 >= sorted.len() as f32 * GENERATED_MIN_SHARE {
+            for (ms, real) in &mut out[start..end] {
+                *real = *ms >= limit;
+            }
+        }
+    }
+    let mut start = 0;
+    while start < out.len() {
+        let generated = out[start + 1..].iter().take(GENERATED_MAX_PER_FRAME).take_while(|(_, real)| !real).count();
+        let group = &mut out[start..=start + generated];
+        // Seria zaczyna sie od policzonej klatki, takze gdy jej poczatek wypadl poza zakres.
+        group[0].1 = true;
+        let mean = group.iter().map(|(ms, _)| ms).sum::<f32>() / group.len() as f32;
+        for frame in group {
+            frame.0 = mean;
+        }
+        start += generated + 1;
+    }
+    out
+}
+
+/// Percentyl `p` (0..1) z posortowanej listy czasow klatek.
+pub fn percentile(sorted: &[f32], p: f64) -> Option<f32> {
+    let index = ((sorted.len() as f64 * p).ceil() as usize).max(1) - 1;
+    sorted.get(index.min(sorted.len().saturating_sub(1))).copied()
+}
+
 /// Statystyki z listy klatek (znacznik QPC, czas klatki ms):
 /// - FPS i czas klatki: srednia z ostatniej sekundy,
 /// - sredni FPS: 1000 / sredni czas klatki w oknie `window_s`,
@@ -558,20 +669,13 @@ fn compute_stats(frames: &[(i64, f32)], now: i64, frequency: f64, window_s: f64)
     let frame_time_ms = mean(&recent);
     let window_mean = mean(&window);
     window.sort_by(f32::total_cmp);
-    let percentile = |p: f32| {
-        if window.is_empty() {
-            return None;
-        }
-        let index = ((window.len() as f32 * p).ceil() as usize).clamp(1, window.len()) - 1;
-        Some(window[index])
-    };
     let to_fps = |ms: Option<f32>| ms.filter(|ms| *ms > 0.0).map(|ms| 1000.0 / ms);
 
     FpsReading {
         fps: to_fps(frame_time_ms),
         avg_fps: to_fps(window_mean),
-        low1_fps: to_fps(percentile(0.99)),
-        low01_fps: to_fps(percentile(0.999)),
+        low1_fps: to_fps(percentile(&window, 0.99)),
+        low01_fps: to_fps(percentile(&window, 0.999)),
         frame_time_ms,
         recent_frames: frames.iter().rev().take(FRAME_GRAPH_LEN).rev().map(|(_, ms)| *ms).collect(),
         process: None,
@@ -625,6 +729,28 @@ mod tests {
         let frames: Vec<(i64, f32)> = (1..=200).map(|i| (i * 10, 10.0)).collect();
         let reading = compute_stats(&frames, 2000 + 700, frequency, 10.0);
         assert!((reading.fps.unwrap() - 100.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn generated_frames_are_evened_out_and_marked() {
+        // DLSS Frame Generation x2 z jednym zacieciem 100 ms.
+        let mut times: Vec<f32> = (0..400).map(|i| if i % 2 == 0 { 17.0 } else { 0.4 }).collect();
+        times[200] = 100.0;
+        let out = even_out_generated(&times);
+        assert!((out[10].0 - 8.7).abs() < 0.01 && (out[11].0 - 8.7).abs() < 0.01);
+        assert!((out[200].0 - 50.2).abs() < 0.01 && (out[202].0 - 8.7).abs() < 0.01);
+        assert_eq!(out.iter().filter(|(_, real)| *real).count(), 200);
+        assert!((out.iter().map(|(ms, _)| ms).sum::<f32>() - times.iter().sum::<f32>()).abs() < 0.1);
+        // x4: jedna policzona i trzy wygenerowane.
+        let times: Vec<f32> = (0..400).map(|i| if i % 4 == 0 { 20.0 } else { 0.4 }).collect();
+        assert_eq!(even_out_generated(&times).iter().filter(|(_, real)| *real).count(), 100);
+    }
+
+    #[test]
+    fn frames_without_a_generator_stay_untouched() {
+        let times: Vec<f32> = (0..500).map(|i| if i % 50 == 0 { 60.0 } else { 7.0 + (i % 3) as f32 }).collect();
+        assert!(even_out_generated(&times).iter().zip(&times).all(|((ms, real), raw)| *real && ms == raw));
+        assert!(even_out_generated(&[]).is_empty());
     }
 
     #[test]

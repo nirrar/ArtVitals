@@ -40,6 +40,7 @@ The whole thing is **a single portable exe**, no installer.
 | **Extra metrics** | add readings from the same component to any card: as a line on the graph, a separate mini graph or a plain value |
 | **Look** | color thresholds (smooth fade to yellow and red), per-card accent and background color, opacity, text size boost up to +10 pt |
 | **Settings window** | full-screen preview with zoom, grid and edge snapping; **use a game screenshot as the background** to place cards around your HUD |
+| **Session recording** | record a gaming session and get an interactive HTML report (FPS, lows, every frame, stutters, temperatures, power) plus CSV files |
 | **Global hotkeys** | show/hide the overlay and the settings window - record them or build them from modifiers |
 | **Start with Windows** | as administrator via Task Scheduler - one switch, no UAC prompt at every logon |
 | **Language** | English and Polish, picked automatically from the Windows display language |
@@ -61,6 +62,31 @@ are set per strip, and **Fit width** sizes it to the content.
 <br><br>
 <img src="docs/strip-settings.png" alt="Compact strip options in the card editor" width="660">
 </div>
+
+### Session recording
+
+Press **Ctrl+Shift+F9** in game to start recording and again to stop (or use the tray menu / settings window).
+A `REC` badge shows the elapsed time. ArtVitals then saves a report.
+Every session gets its own folder, `recordings\<game>-<date>_<time>`:
+
+![Session report](docs/report.png)
+
+| Hardware charts | Light theme, zoomed to the worst 10 seconds |
+|---|---|
+| ![Hardware charts](docs/report-hardware.png) | ![Light theme](docs/report-light.png) |
+
+*The screenshots show generated sample data.*
+
+- One HTML file that works offline: average FPS, 1% / 0.1% lows, every frame, stutters, frame time histogram,
+  load, temperatures, power, clocks, memory, disk and network.
+- Drag across a chart to zoom in - all numbers and charts are recalculated for that part of the session.
+- CSV files next to it: metrics, every frame, and a shared `recordings\summary.csv` with one row per session.
+- **General → Recording length** stops the recording after a fixed time, handy for comparing settings.
+
+Playing with DLSS or FSR Frame Generation? Turn on **General → Frame generation**: generated frames arrive in
+long/short pairs, which skews the lows. ArtVitals then evens them out and the report also shows FPS without them.
+
+FPS and frame data need administrator rights, like on the cards.
 
 ## Supported hardware
 
@@ -111,6 +137,7 @@ or a left click on the tray icon. **Ctrl+Shift+H** shows and hides the overlay.
 |---|---|
 | `config.toml` | next to `art_vitals.exe`; if that folder isn't writable (e.g. Program Files) - `%APPDATA%\ArtVitals` |
 | `overlay.log` | same folder as `config.toml` |
+| session reports and CSV | `recordings` folder next to `config.toml` |
 | preview background | `preview-background.*` next to `config.toml` |
 
 `config.toml` can be edited by hand - the app reloads it as soon as you save.
@@ -179,6 +206,7 @@ cargo clippy --all-targets      # lint - must pass with no warnings
 | `src/config.rs` | `config.toml` model, validation, migrations, portable config folder |
 | `src/i18n.rs` | Polish/English strings (`tr`), Windows language detection |
 | `src/metrics.rs` | metric catalog (names, units, ranges, thresholds, component) |
+| `src/recording/` | session recording, CSV files, HTML report (`report.html` is the template) |
 | `src/widgets.rs` | card rendering on the egui painter |
 | `src/icons.rs` | Phosphor icons (font) |
 | `src/sensors/` | sensor thread: PDH, PawnIO (Intel/AMD CPU), NVML + NVAPI / ADL / IGCL (GPU), ETW (FPS), RAM, disks (PDH), network (IP Helper) |
@@ -196,7 +224,7 @@ Changelog: [CHANGELOG.md](CHANGELOG.md).
 
 - [x] Start with Windows (as administrator, via Task Scheduler)
 - [x] More metrics: disks, network
-- [ ] Session recording (benchmark) to CSV with an FPS and lows summary
+- [x] Session recording with an HTML report and CSV files
 - [ ] Per-game card layouts
 - [ ] Version metadata in the exe
 

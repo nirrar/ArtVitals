@@ -29,6 +29,7 @@ use crate::config::{
 use crate::autostart;
 use crate::i18n::{LanguageSetting, tr};
 use crate::metrics::{Device, Metric};
+use crate::recording::{self, Status};
 use crate::widgets;
 
 const RESIZE_HANDLE: f32 = 14.0;
@@ -91,7 +92,7 @@ pub struct SettingsState {
     guides: Vec<Guide>,
     recording_hotkey: Option<HotkeySlot>,
     /// Skroty ukladane "z klockow" (modyfikatory + klawisz), osobno dla kazdego skrotu.
-    hotkey_drafts: [Option<(Modifiers, Option<Key>)>; 2],
+    hotkey_drafts: [Option<(Modifiers, Option<Key>)>; HotkeySlot::ALL.len()],
     sheet: Option<Sheet>,
     blur: BackdropBlur,
     /// Stan powiekszenia i przesuniecia podgladu ekranu.
@@ -124,7 +125,7 @@ impl Default for SettingsState {
             drag: None,
             guides: Vec::new(),
             recording_hotkey: None,
-            hotkey_drafts: [None, None],
+            hotkey_drafts: [None; HotkeySlot::ALL.len()],
             sheet: None,
             blur: BackdropBlur::default(),
             view: PreviewView::default(),
@@ -170,7 +171,7 @@ impl SettingsState {
         }
         self.sheet = Some(sheet);
         self.sheet_generation += 1;
-        self.hotkey_drafts = [None, None];
+        self.hotkey_drafts = [None; HotkeySlot::ALL.len()];
         self.recording_hotkey = None;
         // Zrzut do rozmycia robimy w nastepnym kroku, gdy klatka jest jeszcze bez okna.
         self.blur.clear();
@@ -384,6 +385,35 @@ impl OverlayApp {
             if changed {
                 self.mark_dirty();
             }
+
+            let recording = self.sensors.recorder.status();
+            let footer = format!(
+                "{}  ·  {}",
+                tr("Raport HTML z wykresami i pliki CSV", "HTML report with charts and CSV files"),
+                hotkey_parts(&self.config.record_hotkey).join("+")
+            );
+            ui_kit::group(ui, pal, Some(tr("Nagrywanie", "Recording")), Some(&footer), |ui| {
+                let (text, color) = match recording {
+                    Status::Idle => (tr("Nagrywaj sesję", "Record session").to_owned(), pal.accent),
+                    Status::Recording(s) => (format!("{}  ·  {}", tr("Zakończ nagrywanie", "Stop recording"), recording::clock_text(s)), pal.destructive),
+                    Status::Saving => (tr("Zapisywanie raportu…", "Saving report…").to_owned(), pal.secondary),
+                };
+                if ui_kit::action_row(ui, pal, &text, color).clicked() {
+                    self.toggle_recording();
+                }
+                ui_kit::divider(ui, pal);
+                if ui_kit::action_row(ui, pal, tr("Otwórz ostatni raport", "Open last report"), pal.accent).clicked() {
+                    self.open_last_report();
+                }
+                ui_kit::divider(ui, pal);
+                if ui_kit::action_row(ui, pal, tr("Folder nagrań", "Recordings folder"), pal.accent).clicked() {
+                    let dir = recording::folder();
+                    // Explorer dla nieistniejacego katalogu otwiera Dokumenty.
+                    if let Err(err) = std::fs::create_dir_all(&dir).and_then(|()| recording::open(&dir)) {
+                        self.status = Some((format!("{} {err}", tr("Nie można otworzyć folderu:", "Can't open the folder:")), true));
+                    }
+                }
+            });
 
             let issues = self.sensors.lock().issues.len();
             ui_kit::group(ui, pal, Some(tr("Ustawienia", "Settings")), None, |ui| {
@@ -1337,6 +1367,23 @@ impl OverlayApp {
 
         self.hotkey_group(ui, pal, HotkeySlot::Overlay);
         self.hotkey_group(ui, pal, HotkeySlot::Settings);
+        self.hotkey_group(ui, pal, HotkeySlot::Recording);
+
+        ui_kit::group(
+            ui,
+            pal,
+            Some(tr("Długość nagrania", "Recording length")),
+            Some(tr(
+                "Po tym czasie nagranie samo się kończy - wygodne do porównywania ustawień. „Bez limitu” nagrywa do ponownego skrótu albo zamknięcia gry.",
+                "Recording stops by itself after this time - handy for comparing settings. \"No limit\" records until you press the shortcut again or close the game.",
+            )),
+            |ui| {
+                padded(ui, |ui| {
+                    let options = [(0, tr("Bez limitu", "No limit")), (30, "30 s"), (60, "1 min"), (120, "2 min"), (300, "5 min")];
+                    changed |= ui_kit::segmented(ui, pal, &mut self.config.record_seconds, &options);
+                });
+            },
+        );
 
         ui_kit::group(ui, pal, Some("Overlay"), None, |ui| {
             ui_kit::row(ui, pal, tr("Krycie", "Opacity"), |ui| {
@@ -1409,6 +1456,22 @@ impl OverlayApp {
                         .add(egui::Slider::new(&mut self.config.fps_stats_seconds, 2..=120).suffix(" s"))
                         .changed();
                 });
+            },
+        );
+
+        ui_kit::group(
+            ui,
+            pal,
+            Some(tr("Generator klatek", "Frame generation")),
+            Some(tr(
+                "Włącz, gdy gra używa DLSS albo FSR Frame Generation. Klatki przychodzą wtedy parami (długa i bardzo krótka), co zaniża 1% i 0.1% low. Program rozpoznaje takie pary i dzieli ich czas po równo, a raport z nagrania pokazuje też FPS bez generatora. Raport bierze ustawienie z chwili startu nagrania.",
+                "Turn on when the game uses DLSS or FSR Frame Generation. Frames then arrive in pairs (a long one and a very short one), which lowers the 1% and 0.1% lows. The program recognizes such pairs and splits their time evenly, and session reports also show FPS without generated frames. A report uses the setting from when the recording started.",
+            )),
+            |ui| {
+                timing |= ui_kit::row(ui, pal, tr("Uwzględniaj generator klatek", "Account for frame generation"), |ui| {
+                    ui_kit::toggle(ui, pal, &mut self.config.frame_generation)
+                })
+                .changed();
             },
         );
 
@@ -1540,9 +1603,13 @@ impl OverlayApp {
                 tr("Okno konfiguracji", "Settings window"),
                 tr("Otwiera i zamyka to okno. Musi zawierać Ctrl, Alt lub Shift.", "Opens and closes this window. Must include Ctrl, Alt or Shift."),
             ),
+            HotkeySlot::Recording => (
+                tr("Nagrywanie sesji", "Session recording"),
+                tr("Zaczyna i kończy nagrywanie, działa w grze. Musi zawierać Ctrl, Alt lub Shift.", "Starts and stops recording, works in game. Must include Ctrl, Alt or Shift."),
+            ),
         };
         let current = self.hotkey_text(slot).to_owned();
-        let index = slot_index(slot);
+        let index = slot.index();
         let draft = &mut self.settings.hotkey_drafts[index];
         if draft.is_none() {
             *draft = Some(split_hotkey(&current));
@@ -1614,6 +1681,7 @@ impl OverlayApp {
         match slot {
             HotkeySlot::Overlay => &self.config.overlay_hotkey,
             HotkeySlot::Settings => &self.config.settings_hotkey,
+            HotkeySlot::Recording => &self.config.record_hotkey,
         }
     }
 
@@ -1621,10 +1689,11 @@ impl OverlayApp {
         match self.hotkeys.set(slot, &text) {
             Ok(()) => {
                 self.status = Some((format!("{} {}", tr("Nowy skrót:", "New shortcut:"), hotkey_parts(&text).join(" + ")), false));
-                self.settings.hotkey_drafts[slot_index(slot)] = Some(split_hotkey(&text));
+                self.settings.hotkey_drafts[slot.index()] = Some(split_hotkey(&text));
                 match slot {
                     HotkeySlot::Overlay => self.config.overlay_hotkey = text,
                     HotkeySlot::Settings => self.config.settings_hotkey = text,
+                    HotkeySlot::Recording => self.config.record_hotkey = text,
                 }
                 self.mark_dirty();
             }
@@ -1812,13 +1881,6 @@ impl ViewTransform {
 
     fn rect(&self, r: Rect) -> Rect {
         Rect::from_min_max(pos2(self.x(r.min.x), self.y(r.min.y)), pos2(self.x(r.max.x), self.y(r.max.y)))
-    }
-}
-
-fn slot_index(slot: HotkeySlot) -> usize {
-    match slot {
-        HotkeySlot::Overlay => 0,
-        HotkeySlot::Settings => 1,
     }
 }
 

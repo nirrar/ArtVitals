@@ -31,6 +31,11 @@ Pasek kompaktowy (`WidgetKind::Strip`): wyjątek od skalowania - własna czcionk
 (nie `MIN_WIDGET_SIZE`). Jako jedyny łączy metryki różnych podzespołów (`accepts_extra`). Zawartość to lista
 `StripItem` (rozmiary jako ułamek czcionki) - ta sama do rysowania i do `strip_fit_width`; szerokość
 dopasowuje `OverlayApp::fit_strip` (po zmianie zawartości w oknie karty i po `SetKind`/`SetMetric`/`Add`).
+Nagrywanie (`recording/`): `Recorder` dopisuje dane w watku czujnikow (`SensorHub::record_tick`), zapis w osobnym
+watku. Klatki pochodza z `FrameSource` (`FpsMonitor` albo tryb demo) i trzymaja sie PID jednej gry. Raport = szablon
+`report.html` + JSON; statystyki zakresu liczy JS, wiec definicje lows musza byc takie jak w `summarize`.
+Generator klatek (`frame_generation`, domyslnie wyl.): `fps::even_out_generated`, wspolne dla kart i raportu.
+Dane w raporcie wstawiac tylko przez `textContent`. Test: debug + `ARTVITALS_DEMO=1` + `ARTVITALS_RECORD=<sekundy>`.
 Konfiguracja: `%APPDATA%\ArtVitals\config.toml` (dawniej `CraftGamingBoard` - migracja w `config.rs`).
 
 ## Konwencje (obowiązkowe)
@@ -53,6 +58,8 @@ Konfiguracja: `%APPDATA%\ArtVitals\config.toml` (dawniej `CraftGamingBoard` - mi
 - **Czarny ekran** (po wyjściu z gry, Alt+Tab): overlay pokrywający DOKŁADNIE cały monitor był brany za
   aplikację pełnoekranową (independent flip) i tracił przezroczystość - okno jest o 1 pt niższe (`app.rs::fit_window`).
 
+- **Zegar ETW**: bez `PROCESS_TRACE_MODE_RAW_TIMESTAMP` znaczniki zdarzeń są w FILETIME, nie w QPC (mimo
+  `ClientContext = 1`). Same czasy klatek wychodziły dobrze, ale porównania z "teraz" nie - raport miał 426 lat.
 - **Overlay pod grą** (The Outer Worlds 2): okno miało `WS_EX_TOPMOST`, a leżało pod zwykłymi oknami -
   sam styl nic nie mówi, liczy się kolejność okien. Pilnuje jej `win32::keep_on_top` (z `app.rs`).
 - **Overlay niewidoczny**: winit przy click-through dodaje `WS_EX_LAYERED` bez `SetLayeredWindowAttributes`

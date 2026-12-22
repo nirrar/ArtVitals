@@ -30,6 +30,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use crate::metrics::Metric;
+use crate::recording::{FrameSource, Recorder};
 
 #[derive(Default)]
 pub struct SensorData {
@@ -109,6 +110,8 @@ pub struct SensorTiming {
     pub interval_ms: u64,
     pub history_len: usize,
     pub fps_window_ms: u64,
+    /// Wyrownywanie klatek z generatora (DLSS/FSR Frame Generation).
+    pub frame_generation: bool,
     /// Dysk dla metryk dysku (pusty = suma wszystkich).
     pub disk: String,
     /// Karta sieciowa dla metryk sieci (pusty = suma kart fizycznych).
@@ -122,12 +125,15 @@ pub struct SensorHub {
     history_len: Arc<AtomicUsize>,
     /// Okno sredniego FPS i 1% / 0.1% low (ms) - niezalezne od dlugosci historii wykresu.
     fps_window_ms: Arc<AtomicU64>,
+    frame_generation: Arc<AtomicBool>,
     /// Czy ktos oglada wykres czasu klatki (overlay widoczny z taka karta albo okno konfiguracji).
     /// Bez tego wykres klatek nie jest odswiezany ~30 razy na sekunde - wystarcza zwykly interwal.
     frame_graph_wanted: Arc<AtomicBool>,
     /// Wybrany (dysk, karta sieciowa) - czytane raz na odczyt, wiec zwykly Mutex wystarcza.
     devices: Arc<Mutex<(String, String)>>,
     stop: Arc<AtomicBool>,
+    /// Nagrywanie sesji - watek dopisuje do niego kazdy odczyt.
+    pub recorder: Recorder,
 }
 
 impl SensorHub {
@@ -137,9 +143,11 @@ impl SensorHub {
             interval_ms: Arc::new(AtomicU64::new(timing.interval_ms)),
             history_len: Arc::new(AtomicUsize::new(timing.history_len)),
             fps_window_ms: Arc::new(AtomicU64::new(timing.fps_window_ms)),
+            frame_generation: Arc::new(AtomicBool::new(timing.frame_generation)),
             frame_graph_wanted: Arc::new(AtomicBool::new(true)),
             devices: Arc::new(Mutex::new((timing.disk, timing.network_adapter))),
             stop: Arc::new(AtomicBool::new(false)),
+            recorder: Recorder::default(),
         };
         let worker = hub.clone();
         let spawned = std::thread::Builder::new()
@@ -160,6 +168,7 @@ impl SensorHub {
         self.interval_ms.store(timing.interval_ms, Ordering::Relaxed);
         self.history_len.store(timing.history_len, Ordering::Relaxed);
         self.fps_window_ms.store(timing.fps_window_ms, Ordering::Relaxed);
+        self.frame_generation.store(timing.frame_generation, Ordering::Relaxed);
         *self.devices.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = (timing.disk, timing.network_adapter);
     }
 
@@ -169,6 +178,12 @@ impl SensorHub {
 
     pub fn stop(&self) {
         self.stop.store(true, Ordering::Relaxed);
+    }
+
+    /// Dopisuje ostatni odczyt do nagrania (jesli trwa).
+    fn record_tick(&self, source: Option<&dyn FrameSource>, ctx: &eframe::egui::Context) {
+        let ctx = ctx.clone();
+        self.recorder.tick(&self.lock(), source, move || ctx.request_repaint());
     }
 
     fn run(self, ctx: eframe::egui::Context) {
@@ -216,7 +231,8 @@ impl SensorHub {
             let fastest_fan = fan_snapshot.fans.iter().filter_map(|f| f.rpm).reduce(f32::max);
             // Sredni FPS i lows z ostatnich N sekund (ustawienie "Okno sredniej i lows").
             let window_s = self.fps_window_ms.load(Ordering::Relaxed) as f64 / 1000.0;
-            let frames = fps_monitor.as_mut().map(|m| m.read(window_s)).unwrap_or_default();
+            let frame_generation = self.frame_generation.load(Ordering::Relaxed);
+            let frames = fps_monitor.as_mut().map(|m| m.read(window_s, frame_generation)).unwrap_or_default();
             let vram_pct = match (gpu_reading.vram_used_mb, gpu_reading.vram_total_mb) {
                 (Some(used), Some(total)) if total > 0.0 => Some(used / total * 100.0),
                 _ => None,
@@ -267,6 +283,7 @@ impl SensorHub {
                 data.disks = disk.disks;
                 data.net_adapters = net.adapters;
             }
+            self.record_tick(fps_monitor.as_ref().map(|m| m as &dyn FrameSource), &ctx);
             ctx.request_repaint();
 
             // Do nastepnego pelnego odczytu: co ~33 ms odswiezamy tylko serie klatek (wykres
@@ -274,7 +291,7 @@ impl SensorHub {
             // inaczej watek po prostu spi.
             let interval = Duration::from_millis(self.interval_ms.load(Ordering::Relaxed));
             while let Some(rest) = interval.checked_sub(started.elapsed()) {
-                if self.stop.load(Ordering::Relaxed) {
+                if self.stop.load(Ordering::Relaxed) || self.recorder.needs_tick() {
                     break;
                 }
                 if !self.frame_graph_wanted.load(Ordering::Relaxed) {
@@ -284,7 +301,7 @@ impl SensorHub {
                     continue;
                 }
                 std::thread::sleep(rest.min(FRAME_GRAPH_REFRESH));
-                if let Some(frames) = fps_monitor.as_mut().and_then(|m| m.recent_frames()) {
+                if let Some(frames) = fps_monitor.as_mut().and_then(|m| m.recent_frames(frame_generation)) {
                     self.lock().frame_times = frames.into_iter().collect();
                     ctx.request_repaint();
                 }

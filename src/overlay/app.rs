@@ -10,7 +10,7 @@
 
 use std::time::{Duration, Instant};
 
-use eframe::egui::{self, CornerRadius, Id, Rect, ThemePreference, ViewportCommand, ViewportId, pos2, vec2};
+use eframe::egui::{self, Color32, CornerRadius, Id, Rect, ThemePreference, ViewportCommand, ViewportId, pos2, vec2};
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -21,11 +21,15 @@ use crate::single_instance::InstanceGuard;
 use super::win32::{LayeredFix, fix_overlay_window, keep_on_top};
 use super::watcher::ConfigWatcher;
 use crate::config::{self, Config, PanelTheme, WidgetConfig, WidgetKind, default_accent, default_icon};
+use crate::i18n::tr;
 use crate::metrics::Metric;
+use crate::recording::{self, Status};
 use crate::sensors::SensorHub;
 use crate::widgets::{self, PaintContext, WidgetValues};
 
 const AUTOSAVE_DELAY: Duration = Duration::from_millis(600);
+/// Jak dlugo widac komunikat o zapisanym nagraniu.
+const NOTICE_DURATION: Duration = Duration::from_secs(8);
 /// Co ile sprawdzac, czy overlay nie wyladowal pod gra.
 const ON_TOP_CHECK_INTERVAL: Duration = Duration::from_millis(500);
 
@@ -57,6 +61,8 @@ pub struct OverlayApp {
     last_saved_text: String,
     /// Komunikat w oknie konfiguracji (tresc, czy blad).
     pub(super) status: Option<(String, bool)>,
+    /// Komunikat o nagraniu na gorze overlaya (tresc, czy blad, od kiedy).
+    notice: Option<(String, bool, Instant)>,
     window_fitted: bool,
     /// Obszar monitora w punktach - uklad wspolrzednych kart.
     pub(super) screen: Rect,
@@ -77,11 +83,17 @@ impl OverlayApp {
         for (slot, text) in [
             (HotkeySlot::Overlay, &config.overlay_hotkey),
             (HotkeySlot::Settings, &config.settings_hotkey),
+            (HotkeySlot::Recording, &config.record_hotkey),
         ] {
             if let Err(err) = hotkeys.set(slot, text) {
                 log::error!("{err}");
                 status = Some((err, true));
             }
+        }
+        // Testy i zrzuty do README: nagranie od razu po starcie (`ARTVITALS_RECORD=<sekundy>`).
+        #[cfg(debug_assertions)]
+        if let Some(seconds) = std::env::var("ARTVITALS_RECORD").ok().and_then(|s| s.parse().ok()) {
+            sensors.recorder.start(Some(Duration::from_secs(seconds)), config.frame_generation);
         }
         apply_style(ctx, config.panel_theme);
         let last_saved_text = config.to_toml().unwrap_or_default();
@@ -99,6 +111,7 @@ impl OverlayApp {
             dirty_since: None,
             last_saved_text,
             status,
+            notice: None,
             window_fitted: false,
             screen: Rect::from_min_size(egui::Pos2::ZERO, vec2(1920.0, 1080.0)),
             #[cfg(debug_assertions)]
@@ -160,6 +173,7 @@ impl OverlayApp {
         for (slot, new, old) in [
             (HotkeySlot::Overlay, &new_config.overlay_hotkey, &self.config.overlay_hotkey),
             (HotkeySlot::Settings, &new_config.settings_hotkey, &self.config.settings_hotkey),
+            (HotkeySlot::Recording, &new_config.record_hotkey, &self.config.record_hotkey),
         ] {
             if new != old
                 && let Err(err) = self.hotkeys.set(slot, new)
@@ -243,7 +257,8 @@ impl OverlayApp {
 
     /// Wywolywane przy kazdej klatce - overlay i tak budzi sie po kazdym odczycie czujnikow.
     fn keep_overlay_on_top(&mut self) {
-        if !self.config.overlay_visible || self.last_on_top_check.elapsed() < ON_TOP_CHECK_INTERVAL {
+        let shown = self.config.overlay_visible || self.recording_badge_shown();
+        if !shown || self.last_on_top_check.elapsed() < ON_TOP_CHECK_INTERVAL {
             return;
         }
         self.last_on_top_check = Instant::now();
@@ -257,6 +272,73 @@ impl OverlayApp {
         self.mark_dirty();
     }
 
+    /// Start albo stop nagrywania sesji (skrot, zasobnik, okno konfiguracji).
+    pub(super) fn toggle_recording(&mut self) {
+        match self.sensors.recorder.status() {
+            Status::Idle => {
+                self.notice = None;
+                let seconds = self.config.record_seconds;
+                self.sensors.recorder.start((seconds > 0).then(|| Duration::from_secs(seconds.into())), self.config.frame_generation);
+            }
+            Status::Recording(_) => self.sensors.recorder.request_stop(),
+            Status::Saving => {}
+        }
+    }
+
+    pub(super) fn open_last_report(&mut self) {
+        let result = match recording::latest_report() {
+            Some(report) => recording::open(&report).map_err(|err| err.to_string()),
+            None => Err(tr("Nie ma jeszcze żadnego raportu", "There are no reports yet").to_owned()),
+        };
+        if let Err(err) = result {
+            self.notice = Some((err.clone(), true, Instant::now()));
+            self.status = Some((err, true));
+        }
+    }
+
+    /// Odbiera wynik zapisu nagrania i pokazuje go na overlayu oraz w oknie konfiguracji.
+    fn poll_recording(&mut self) {
+        let Some(result) = self.sensors.recorder.take_result() else { return };
+        let (text, is_error) = match result {
+            Ok(saved) => {
+                let mut text = format!("{} · {}", tr("Raport zapisany", "Report saved"), recording::clock_text(saved.duration_s));
+                if let (Some(avg), Some(low1)) = (saved.summary.avg_fps, saved.summary.low1_fps) {
+                    text += &format!(" · {} {avg:.0} FPS · 1% low {low1:.0}", tr("śr.", "avg"));
+                }
+                (text, false)
+            }
+            Err(err) => (format!("{} {err}", tr("Nie udało się zapisać nagrania:", "Couldn't save the recording:")), true),
+        };
+        self.notice = Some((text.clone(), is_error, Instant::now()));
+        self.status = Some((text, is_error));
+    }
+
+    fn recording_badge_shown(&self) -> bool {
+        self.notice.is_some() || self.sensors.recorder.status() != Status::Idle
+    }
+
+    /// Znacznik nagrywania na gorze ekranu. Widoczny takze przy ukrytym overlayu - inaczej nie byloby
+    /// wiadomo, czy skrot zadzialal.
+    fn paint_recording_badge(&mut self, ctx: &egui::Context, painter: &egui::Painter) {
+        if self.notice.as_ref().is_some_and(|(_, _, since)| since.elapsed() > NOTICE_DURATION) {
+            self.notice = None;
+        }
+        let red = Color32::from_rgb(255, 69, 58);
+        let (text, dot) = match (self.sensors.recorder.status(), &self.notice) {
+            (Status::Recording(seconds), _) => (format!("REC  {}", recording::clock_text(seconds)), red),
+            (Status::Saving, _) => (tr("Zapisywanie raportu…", "Saving report…").to_owned(), Color32::from_rgb(255, 196, 64)),
+            (Status::Idle, Some((text, is_error, _))) => (text.clone(), if *is_error { red } else { Color32::from_rgb(120, 226, 84) }),
+            (Status::Idle, None) => return,
+        };
+        ctx.request_repaint_after(Duration::from_millis(500));
+        let galley = painter.layout_no_wrap(text, egui::FontId::proportional(14.0 * config::text_scale()), Color32::WHITE);
+        let size = galley.size() + vec2(42.0, 14.0);
+        let rect = Rect::from_min_size(pos2(self.screen.center().x - size.x * 0.5, 12.0), size);
+        painter.rect_filled(rect, size.y * 0.5, Color32::from_rgba_unmultiplied(14, 20, 34, 225));
+        painter.circle_filled(pos2(rect.left() + 18.0, rect.center().y), 5.0, dot);
+        painter.galley(pos2(rect.left() + 30.0, rect.center().y - galley.size().y * 0.5), galley, Color32::WHITE);
+    }
+
     /// Otwiera okno konfiguracji (albo wyciaga je na wierzch, jesli juz jest otwarte).
     fn open_settings(&mut self, ctx: &egui::Context) {
         self.settings_open = true;
@@ -268,6 +350,8 @@ impl OverlayApp {
         if self.dirty_since.is_some() {
             self.save_now();
         }
+        // Trwajace nagranie nie moze przepasc przy zamykaniu programu.
+        self.sensors.recorder.finish_blocking();
         self.sensors.stop();
         crate::sensors::fps::stop_session();
         ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::Close);
@@ -417,6 +501,7 @@ impl eframe::App for OverlayApp {
         for slot in self.hotkeys.take_pressed() {
             match slot {
                 HotkeySlot::Overlay => self.toggle_overlay(),
+                HotkeySlot::Recording => self.toggle_recording(),
                 HotkeySlot::Settings => {
                     if self.settings_open {
                         self.close_settings();
@@ -439,13 +524,17 @@ impl eframe::App for OverlayApp {
                         tray.invalidate();
                     }
                 }
+                TrayCommand::ToggleRecording => self.toggle_recording(),
+                TrayCommand::OpenReport => self.open_last_report(),
                 TrayCommand::Quit => self.quit(ctx),
             }
         }
         if let Some(tray) = &mut self.tray {
             tray.sync_overlay_visible(self.config.overlay_visible);
+            tray.sync_recording(matches!(self.sensors.recorder.status(), Status::Recording(_)));
             tray.sync_language();
         }
+        self.poll_recording();
         self.reload_if_changed(ctx);
         #[cfg(debug_assertions)]
         self.run_doc_shots(ctx);
@@ -461,6 +550,9 @@ impl eframe::App for OverlayApp {
         if overlay_shown {
             self.paint_widgets(&ctx, ui.painter());
         }
+        if !hidden_for_shots {
+            self.paint_recording_badge(&ctx, ui.painter());
+        }
         // Okno konfiguracji ma podglad kart, wiec tez moze pokazywac wykres czasu klatki.
         let frame_graph_shown = self.settings_open || (overlay_shown && self.config.widgets.iter().any(shows_frame_times));
         self.sensors.set_frame_graph_wanted(frame_graph_shown);
@@ -473,6 +565,7 @@ impl eframe::App for OverlayApp {
 
 impl Drop for OverlayApp {
     fn drop(&mut self) {
+        self.sensors.recorder.finish_blocking();
         self.sensors.stop();
         crate::sensors::fps::stop_session();
         if self.dirty_since.is_some() {

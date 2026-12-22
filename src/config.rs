@@ -608,6 +608,9 @@ pub fn default_icon(metric: Metric) -> WidgetIcon {
     }
 }
 
+/// Najdluzszy automatyczny limit nagrania (recznie wpisany w pliku) - 4 godziny.
+const MAX_RECORD_SECONDS: u32 = 4 * 3600;
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
@@ -615,6 +618,10 @@ pub struct Config {
     pub overlay_hotkey: String,
     /// Globalny skrot otwierajacy/zamykajacy okno konfiguracji, format `ctrl+shift+O`.
     pub settings_hotkey: String,
+    /// Globalny skrot startu/stopu nagrywania sesji.
+    pub record_hotkey: String,
+    /// Po ilu sekundach nagrywanie samo sie konczy (0 = dopiero po skrocie albo zamknieciu gry).
+    pub record_seconds: u32,
     /// Czy okno konfiguracji ma sie otworzyc przy starcie programu.
     pub show_settings_on_start: bool,
     /// Wylacznik calego overlaya bez zamykania programu.
@@ -623,6 +630,8 @@ pub struct Config {
     pub history_seconds: u32,
     /// Z ilu ostatnich sekund liczony jest sredni FPS i 1% / 0.1% low.
     pub fps_stats_seconds: u32,
+    /// Wyrownywanie klatek z generatora (DLSS/FSR Frame Generation) w statystykach i raporcie.
+    pub frame_generation: bool,
     pub grid_size: f32,
     pub snap_to_grid: bool,
     /// Magnetyczne przyciaganie do krawedzi ekranu i innych widgetow.
@@ -650,11 +659,14 @@ impl Default for Config {
         Self {
             overlay_hotkey: "ctrl+shift+H".to_owned(),
             settings_hotkey: "ctrl+shift+O".to_owned(),
+            record_hotkey: "ctrl+shift+F9".to_owned(),
+            record_seconds: 0,
             show_settings_on_start: true,
             overlay_visible: true,
             sample_interval_ms: 1000,
             history_seconds: 60,
             fps_stats_seconds: 10,
+            frame_generation: false,
             grid_size: 8.0,
             snap_to_grid: true,
             snap_to_edges: true,
@@ -725,6 +737,7 @@ impl Config {
             interval_ms: self.sample_interval_ms,
             history_len: self.history_len(),
             fps_window_ms: u64::from(self.fps_stats_seconds) * 1000,
+            frame_generation: self.frame_generation,
             disk: self.disk.clone(),
             network_adapter: self.network_adapter.clone(),
         }
@@ -761,6 +774,7 @@ impl Config {
         self.sample_interval_ms = self.sample_interval_ms.clamp(250, 10_000);
         self.history_seconds = self.history_seconds.clamp(10, 600);
         self.fps_stats_seconds = self.fps_stats_seconds.clamp(2, 120);
+        self.record_seconds = self.record_seconds.min(MAX_RECORD_SECONDS);
         self.grid_size = finite_or(self.grid_size, 8.0).clamp(2.0, 64.0);
         self.snap_distance = finite_or(self.snap_distance, 10.0).clamp(0.0, 64.0);
         self.overlay_opacity = finite_or(self.overlay_opacity, 1.0).clamp(0.1, 1.0);

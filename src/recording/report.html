@@ -1,0 +1,591 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ArtVitals</title>
+<style>
+/* Kolory serii sprawdzone pod katem daltonizmu na obu tlach kart: CPU niebieski, GPU pomaranczowy itd. */
+:root {
+  color-scheme: dark;
+  --page: #0a0f1a; --card: #121a2b; --raise: #1b263c; --ink: #eef2fa; --ink-2: #9aa6bd;
+  --grid: #223049; --axis: #3a4a68; --ring: rgba(255,255,255,.08); --accent: #338ced; --shadow: 0 18px 40px -24px #000;
+  --blue: #338ced; --orange: #e76624; --violet: #9887ef; --green: #0aac23; --aqua: #00a888; --yellow: #d28e05;
+  --b0: #1b64be; --b1: #338ced; --b2: #6aabf1; --b3: #9dc8f7; --b4: #cce3fd;
+  --b0t: #fff; --b1t: #0b0b0b; --b2t: #0b0b0b; --b3t: #0b0b0b; --b4t: #0b0b0b;
+  --good: #0aac23; --warning: #fbb315; --critical: #dc3c3d;
+  --glow-1: rgba(51,140,237,.20); --glow-2: rgba(152,135,239,.14);
+}
+:root[data-theme="light"] {
+  color-scheme: light;
+  --page: #f2f5fa; --card: #ffffff; --raise: #edf1f8; --ink: #161b26; --ink-2: #5c667a;
+  --grid: #e6eaf2; --axis: #bcc5d4; --ring: rgba(15,25,50,.10); --accent: #257de0; --shadow: 0 18px 40px -28px rgba(20,40,90,.5);
+  --blue: #257de0; --orange: #f47230; --violet: #6a4ce2; --green: #008a17; --aqua: #00b894; --yellow: #f2a600;
+  --b0: #0e3d7e; --b1: #1b64be; --b2: #257de0; --b3: #519ced; --b4: #84b9f3;
+  --b0t: #fff; --b1t: #fff; --b2t: #fff; --b3t: #0b0b0b; --b4t: #0b0b0b;
+  --glow-1: rgba(37,125,224,.14); --glow-2: rgba(106,76,226,.09);
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0; background: var(--page); color: var(--ink); font: 14px/1.5 system-ui, "Segoe UI", sans-serif;
+  background-image: radial-gradient(900px 480px at 12% -120px, var(--glow-1), transparent 70%),
+    radial-gradient(800px 420px at 92% -100px, var(--glow-2), transparent 70%);
+  background-repeat: no-repeat; -webkit-font-smoothing: antialiased;
+}
+main { max-width: 1280px; margin: 0 auto; padding: 32px 24px 56px; }
+h1, h2, p { margin: 0; }
+button { font: inherit; color: inherit; cursor: pointer; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.top { display: flex; align-items: flex-start; gap: 16px; margin-bottom: 22px; }
+.logo { width: 46px; height: 46px; flex: none; border-radius: 12px; box-shadow: 0 10px 26px -10px var(--blue); }
+.top .names { flex: 1; min-width: 0; }
+.eyebrow { color: var(--ink-2); font-size: 13px; }
+h1 { font-size: clamp(26px, 4vw, 38px); line-height: 1.15; letter-spacing: -.02em; overflow-wrap: anywhere; }
+.chips { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.chip { background: var(--card); box-shadow: 0 0 0 1px var(--ring); border-radius: 99px; padding: 4px 12px; font-size: 13px; }
+.chip span { color: var(--ink-2); margin-right: 6px; }
+.btn { background: var(--card); border: 0; box-shadow: 0 0 0 1px var(--ring); border-radius: 10px; padding: 8px 14px; font-size: 13px; }
+.btn:hover { background: var(--raise); }
+.btn[aria-pressed="true"] { background: var(--accent); color: #fff; }
+.card { background: var(--card); border-radius: 18px; box-shadow: 0 0 0 1px var(--ring), var(--shadow); padding: 20px 22px; min-width: 0; }
+.range { position: sticky; top: 10px; z-index: 5; padding: 12px 16px; margin-bottom: 18px; display: grid; gap: 10px; }
+.range-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.range-row .now { margin-left: auto; font-variant-numeric: tabular-nums; color: var(--ink-2); font-size: 13px; }
+.range-row .now b { color: var(--ink); }
+.range .btn { padding: 5px 12px; background: var(--raise); }
+.range .btn[aria-pressed="true"] { background: var(--accent); }
+.nav { position: relative; height: 46px; touch-action: none; cursor: crosshair; border-radius: 8px; }
+canvas { display: block; position: absolute; inset: 0; width: 100%; height: 100%; }
+.grid { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 18px; }
+.w12 { grid-column: span 12; } .w8 { grid-column: span 8; } .w7 { grid-column: span 7; } .w6 { grid-column: span 6; } .w5 { grid-column: span 5; } .w4 { grid-column: span 4; }
+@media (max-width: 900px) { .w8, .w7, .w6, .w5, .w4 { grid-column: span 12; } .range { position: static; } }
+.hero { display: flex; flex-direction: column; justify-content: space-between; gap: 14px; background-image: linear-gradient(150deg, var(--glow-1), transparent 62%); }
+.hero .big { font-size: 84px; line-height: 1; font-weight: 650; letter-spacing: -.045em; }
+.hero .big small { font-size: 22px; letter-spacing: 0; color: var(--ink-2); font-weight: 500; margin-left: 8px; }
+.lows { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+.meter { height: 6px; border-radius: 6px; background: color-mix(in srgb, var(--aqua) 24%, var(--card)); margin-top: 6px; overflow: hidden; }
+.meter i { display: block; height: 100%; border-radius: 6px; background: var(--aqua); transition: width .35s ease-out; }
+.label { color: var(--ink-2); font-size: 13px; }
+.mid { font-size: 26px; font-weight: 620; letter-spacing: -.02em; line-height: 1.25; }
+.tiles { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
+@media (max-width: 560px) { .tiles { grid-template-columns: 1fr 1fr; } .hero .big { font-size: 64px; } main { padding: 20px 12px; } .top { flex-wrap: wrap; } .top .names { flex: 1 0 calc(100% - 62px); } .chip { font-size: 12px; padding: 3px 10px; } }
+.tile { padding: 14px 16px; }
+.tile .sub { color: var(--ink-2); font-size: 12.5px; }
+.tile svg { display: block; width: 100%; height: 26px; margin-top: 6px; }
+h2 { font-size: 16px; font-weight: 620; }
+.sub { color: var(--ink-2); font-size: 13px; }
+.head { display: flex; flex-wrap: wrap; gap: 4px 16px; align-items: baseline; margin-bottom: 10px; }
+.head .sub { flex: 1 1 200px; }
+.legend { display: flex; flex-wrap: wrap; gap: 4px 16px; font-size: 13px; color: var(--ink-2); min-height: 22px; }
+.legend b { color: var(--ink); font-weight: 600; font-variant-numeric: tabular-nums; }
+.key { display: inline-block; width: 14px; height: 3px; border-radius: 2px; vertical-align: middle; margin-right: 6px; }
+.key.dash { height: 0; border-top: 2px dashed var(--ink-2); border-radius: 0; }
+.key.box { width: 10px; height: 10px; border-radius: 3px; }
+section.card { display: flex; flex-direction: column; }
+.plot { flex: none; position: relative; height: 220px; margin-top: 6px; touch-action: pan-y; }
+.plot.tall { height: 280px; } .plot.small { height: 180px; } .legend + .plot { margin-top: auto; }
+.tip { position: fixed; z-index: 20; pointer-events: none; background: var(--raise); color: var(--ink); border-radius: 10px; padding: 8px 12px; font-size: 13px; box-shadow: 0 0 0 1px var(--ring), 0 12px 30px -10px rgba(0,0,0,.6); opacity: 0; transition: opacity .1s; max-width: 280px; }
+.tip.on { opacity: 1; } .tip .when { color: var(--ink-2); font-size: 12px; } .tip b { font-variant-numeric: tabular-nums; margin-right: 6px; }
+.insights { display: grid; gap: 12px; margin: 14px 0 0; padding: 0; list-style: none; }
+.insights li { display: grid; grid-template-columns: 24px 1fr; gap: 10px; align-items: start; }
+.badge { width: 24px; height: 24px; border-radius: 8px; display: grid; place-items: center; font-weight: 700; font-size: 13px; color: #0b0b0b; }
+.badge.good { background: var(--good); } .badge.warning { background: var(--warning); } .badge.critical { background: var(--critical); color: #fff; } .badge.info { background: var(--raise); color: var(--ink); }
+.insights b { display: block; font-weight: 620; }
+.bars { display: grid; gap: 12px; margin-top: 14px; }
+.bar { display: grid; grid-template-columns: 92px 1fr; align-items: center; gap: 10px; }
+.bar .track { display: flex; align-items: center; gap: 8px; }
+.bar .fill { height: 18px; border-radius: 0 4px 4px 0; background: var(--aqua); min-width: 2px; transition: width .35s ease-out; }
+.bar b { font-weight: 620; }
+.seg { display: flex; gap: 2px; height: 28px; margin: 12px 0; }
+.seg div { border-radius: 4px; font-size: 12.5px; font-weight: 620; padding: 0 8px; line-height: 28px; white-space: nowrap; min-width: 0; transition: filter .15s; }
+.seg div:hover, .seg div:focus { filter: brightness(1.12); }
+.stutters { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.stutters .btn { background: var(--raise); font-variant-numeric: tabular-nums; } .stutters .btn:hover { box-shadow: 0 0 0 1px var(--accent); } .stutters span { color: var(--ink-2); margin-left: 6px; }
+.scroll { overflow: auto; max-height: 460px; margin-top: 10px; }
+table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; font-size: 13px; }
+th, td { text-align: right; padding: 7px 10px; border-bottom: 1px solid var(--grid); white-space: nowrap; }
+th { color: var(--ink-2); font-weight: 500; position: sticky; top: 0; background: var(--card); } th:first-child, td:first-child { text-align: left; }
+tbody tr:hover { background: var(--raise); }
+details summary { cursor: pointer; font-weight: 620; font-size: 16px; }
+footer { color: var(--ink-2); font-size: 12.5px; margin-top: 26px; text-align: center; }
+[hidden] { display: none !important; }
+@media (prefers-reduced-motion: no-preference) {
+  .btn { transition: background .15s, color .15s; }
+  .card { animation: rise .5s cubic-bezier(.2,.8,.2,1) both; } .grid > :nth-child(2) { animation-delay: .06s; } .grid > :nth-child(n+3) { animation-delay: .12s; }
+  @keyframes rise { from { opacity: 0; transform: translateY(12px); } }
+}
+@media print {
+  body { background: #fff; } main { padding: 0; max-width: none; } .range, .top .btn { display: none; }
+  .card { animation: none; break-inside: avoid; box-shadow: 0 0 0 1px var(--ring); } .scroll { max-height: none; }
+  * { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+}
+</style>
+</head>
+<body>
+<main id="app"></main>
+<div class="tip" id="tip" role="status"></div>
+<script type="application/json" id="data">__ARTVITALS_DATA__</script>
+<script>
+"use strict";
+// Raport sesji: dane (JSON wyzej) -> statystyki wybranego zakresu -> wykresy na canvas.
+// Teksty z danych trafiaja do strony tylko przez textContent.
+const D = JSON.parse(document.getElementById("data").textContent);
+const PL = D.lang === "pl";
+const tr = (pl, en) => PL ? pl : en;
+document.documentElement.lang = D.lang;
+
+// ------------------------------------------------------------------ dane
+const bytes = text => Uint8Array.from(atob(text || ""), c => c.charCodeAt(0));
+const raw = bytes(D.frames), REAL = bytes(D.real), FG = REAL.length > 0; // REAL: 1 = klatka policzona przez gre, 0 = z generatora
+const FT = new Float32Array(raw.buffer);          // czas klatki, ms
+const N = FT.length, HAS_FRAMES = N > 1;
+const FX = new Float64Array(N);                   // sekunda sesji
+{
+  let t = 0, j = 0;
+  for (let i = 0; i < N; i++) {
+    t += FT[i] / 1000;
+    if (j < D.jumps.length && D.jumps[j][0] === i) t = D.jumps[j++][1];
+    FX[i] = t;
+  }
+}
+const END = Math.max(D.duration, 0.1);
+const T = D.t, M = D.metrics;
+
+// Zaciecie: klatka 2,5x dluzsza od sredniej z 60 poprzednich i dluzsza o min. 4 ms
+// (bez drugiego warunku przy 300 FPS liczyloby sie kazde drgniecie).
+const STUTTERS = [];
+{
+  const W = 60; let sum = 0;
+  for (let i = 0; i < N; i++) {
+    if (i >= W) {
+      const mean = sum / W;
+      if (FT[i] > 2.5 * mean && FT[i] - mean > 4) STUTTERS.push(i);
+      sum -= FT[i - W];
+    }
+    sum += FT[i];
+  }
+}
+const lower = (a, x) => { let lo = 0, hi = a.length; while (lo < hi) { const m = lo + hi >> 1; a[m] < x ? lo = m + 1 : hi = m; } return lo; };
+const pct = (sorted, p) => sorted.length ? sorted[Math.min(sorted.length, Math.max(1, Math.ceil(sorted.length * p))) - 1] : null;
+
+function frameStats(a, b) {
+  const i0 = lower(FX, a), i1 = b >= END ? N : lower(FX, b), n = i1 - i0;
+  if (n < 1) return null;
+  const s = FT.slice(i0, i1).sort();
+  let sum = 0; for (const v of s) sum += v;
+  const f = p => 1000 / pct(s, p);
+  let lost = 0, count = 0;
+  for (const i of STUTTERS) if (i >= i0 && i < i1) { count++; lost += FT[i]; }
+  let real = 0; if (FG) for (let i = i0; i < i1; i++) real += REAL[i];
+  return { i0, i1, n, base: FG ? 1000 * real / sum : null, sorted: s, sum, avg: 1000 * n / sum, low1: f(.99), low01: f(.999), p5: f(.95), median: f(.5), p95: f(.05), worst: s[n - 1], stutters: count, stutterShare: lost / sum * 100 };
+}
+function metricStats(key, a, b) {
+  const m = M[key]; if (!m) return null;
+  let min = Infinity, max = -Infinity, sum = 0, n = 0;
+  const vals = [];
+  for (let i = lower(T, a); i < T.length && T[i] <= b; i++) { const v = m.v[i]; if (v == null) continue; min = Math.min(min, v); max = Math.max(max, v); sum += v; n++; vals.push(v); }
+  if (!n) return null;
+  vals.sort((x, y) => x - y);
+  return { min, max, avg: sum / n, p95: pct(vals, .95), n, vals };
+}
+
+// ------------------------------------------------------------------ formaty
+const nf = (v, d = 0) => v == null || !isFinite(v) ? "—" : v.toLocaleString(D.lang, { minimumFractionDigits: d, maximumFractionDigits: d });
+const clock = (s, fine) => { s = Math.max(0, s); const h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60, r = s % 60, sec = fine ? (Math.floor(r * 10) / 10).toFixed(1).padStart(4, "0") : String(Math.floor(r)).padStart(2, "0"); return (h ? h + ":" + String(m).padStart(2, "0") : m) + ":" + sec; };
+const digits = key => /ram_used|disk_|net_/.test(key) && !/active/.test(key) ? 1 : 0;
+const withUnit = (key, v) => nf(v, digits(key)) + (M[key] ? M[key].unit : "");
+const css = name => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+const add = (parent, ...kids) => { parent.append(...kids.filter(k => k != null)); return parent; };
+
+// ------------------------------------------------------------------ stan
+let view = [0, END], hoverT = null, active = null, fs = null;
+const charts = [];
+const tip = document.getElementById("tip");
+function showTip(x, y, title, rows) {
+  tip.replaceChildren(el("div", "when", title));
+  for (const [value, name, color] of rows) {
+    const row = el("div"), key = el("span", "key");
+    if (color) { key.style.background = css(color); row.append(key); }
+    add(row, el("b", "", value), document.createTextNode(name)); tip.append(row);
+  }
+  const w = tip.offsetWidth, h = tip.offsetHeight;
+  tip.style.left = (x + 16 + w > innerWidth ? Math.max(4, x - w - 16) : x + 16) + "px";
+  tip.style.top = Math.min(innerHeight - h - 8, Math.max(8, y - h / 2)) + "px";
+  tip.classList.add("on");
+}
+const hideTip = () => tip.classList.remove("on");
+
+// ------------------------------------------------------------------ rysowanie
+function canvas2d(c) {
+  const r = c.parentElement.getBoundingClientRect(), k = Math.max(1, devicePixelRatio || 1);
+  c.width = Math.round(r.width * k); c.height = Math.round(r.height * k);
+  const g = c.getContext("2d"); g.scale(k, k); g.clearRect(0, 0, r.width, r.height);
+  return [g, r.width, r.height];
+}
+function ticks(max, n = 4) {
+  const rough = max / n, p = 10 ** Math.floor(Math.log10(rough)), step = [1, 2, 2.5, 5, 10].map(k => k * p).find(s => s >= rough);
+  return Array.from({ length: Math.ceil(max / step - 1e-9) + 1 }, (_, i) => +(i * step).toPrecision(6));
+}
+function timeTicks(a, b, width) {
+  const want = (b - a) / Math.max(2, width / 90), step = [.1, .2, .5, 1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600].find(s => s >= want) || 7200, out = [];
+  for (let i = Math.ceil(a / step - 1e-6); i * step <= b + 1e-6; i++) out.push(i * step);
+  return [out, step < 1];
+}
+const PAD = { l: 48, r: 14, t: 10, b: 24 };
+
+/// Wykres w czasie: linie z probek (albo klatki), wspolny celownik na wszystkich wykresach.
+class TimeChart {
+  constructor(o) {
+    this.o = o; this.right = o.right || PAD.r; charts.push(this);
+    this.root = el("section", "card " + o.size);
+    this.sub = el("p", "sub", o.sub || "");
+    this.legend = el("div", "legend");
+    this.plot = el("div", "plot " + (o.plot || ""));
+    this.base = el("canvas"); this.over = el("canvas");
+    this.plot.tabIndex = 0; this.plot.setAttribute("role", "img");
+    this.plot.setAttribute("aria-label", o.title + ". " + tr("Strzałki przesuwają celownik.", "Arrow keys move the crosshair."));
+    add(this.root, add(el("div", "head"), el("h2", "", o.title), this.sub), this.legend, add(this.plot, this.base, this.over));
+    const at = e => { const r = this.plot.getBoundingClientRect(); return this.toT(e.clientX - r.left, r.width); };
+    this.plot.addEventListener("pointermove", e => { if (this.drag != null) this.dragTo = at(e); active = this; setHover(at(e), e.clientX, e.clientY); });
+    this.plot.addEventListener("pointerleave", () => { if (this.drag == null) setHover(null); });
+    // Przeciagniecie po wykresie = przyblizenie, dwuklik = cala sesja.
+    this.plot.addEventListener("pointerdown", e => { if (e.button || e.pointerType === "touch") return; this.drag = this.dragTo = at(e); this.plot.setPointerCapture(e.pointerId); });
+    this.plot.addEventListener("pointerup", () => { const [a, b] = [this.drag, this.dragTo]; this.drag = null; if (a != null && Math.abs(b - a) > (view[1] - view[0]) * .02) setView(Math.min(a, b), Math.max(a, b)); else this.drawOver(); });
+    this.plot.addEventListener("pointercancel", () => { this.drag = null; });
+    this.plot.addEventListener("dblclick", () => setView(0, END));
+    this.plot.addEventListener("keydown", e => {
+      const step = (view[1] - view[0]) / 100, dir = { ArrowLeft: -1, ArrowRight: 1 }[e.key];
+      if (e.key === "Escape") return setView(0, END);
+      if (!dir) return; e.preventDefault(); active = this;
+      const t = Math.min(view[1], Math.max(view[0], (hoverT ?? (view[0] + view[1]) / 2) + dir * step)), r = this.plot.getBoundingClientRect();
+      setHover(t, r.left + this.x(t, r.width), r.top + r.height / 2);
+    });
+    this.plot.addEventListener("blur", () => setHover(null));
+  }
+  x(t, w) { return PAD.l + (t - view[0]) / (view[1] - view[0]) * (w - PAD.l - this.right); }
+  toT(x, w) { return Math.min(view[1], Math.max(view[0], view[0] + (x - PAD.l) / (w - PAD.l - this.right) * (view[1] - view[0]))); }
+  draw() {
+    const [g, w, h] = canvas2d(this.base), data = this.o.data(w - PAD.l - this.right);
+    this.data = data;
+    if (data.sub) this.sub.textContent = data.sub;
+    const top = PAD.t, bottom = h - PAD.b, yt = ticks(data.max), max = yt[yt.length - 1], y = v => bottom - Math.min(v, max) / max * (bottom - top);
+    this.y = y;
+    g.font = "12px system-ui, 'Segoe UI', sans-serif"; g.lineWidth = 1; g.textBaseline = "middle";
+    const dec = yt.some(v => v % 1) ? 1 : 0;
+    for (const v of yt) { g.strokeStyle = css(v ? "--grid" : "--axis"); g.beginPath(); g.moveTo(PAD.l, Math.round(y(v)) + .5); g.lineTo(w - this.right, Math.round(y(v)) + .5); g.stroke(); g.fillStyle = css("--ink-2"); g.textAlign = "right"; g.fillText(nf(v, dec), PAD.l - 8, y(v)); }
+    const [xt, fine] = timeTicks(...view, w); g.textAlign = "center";
+    for (const t of xt) { const x = this.x(t, w); if (x > PAD.l + 6 && x < w - this.right - 14 || t === 0) g.fillText(clock(t, fine), x, h - 9); }
+    g.save(); g.beginPath(); g.rect(PAD.l, 0, w - PAD.l - this.right, h - PAD.b + 1); g.clip();
+    for (const r of data.refs || []) { g.setLineDash([6, 4]); g.lineWidth = 1.5; g.strokeStyle = css("--ink-2"); g.beginPath(); g.moveTo(PAD.l, y(r.v)); g.lineTo(w - this.right, y(r.v)); g.stroke(); g.setLineDash([]); }
+    g.lineJoin = g.lineCap = "round";
+    for (const s of data.series) {
+      const color = css(s.color);
+      if (s.envelope) { // min-max klatek w kolumnie pikseli, zeby zadne zaciecie nie zniklo
+        g.strokeStyle = color; g.lineWidth = 1.2; g.beginPath();
+        // Kolumna siega do poprzedniej - inaczej kolumna z jedna dluga klatka bylaby oderwana kropka.
+        const perCol = (view[1] - view[0]) / s.envelope.length; let prev = null;
+        s.envelope.forEach(([lo, hi], i) => { if (hi == null) return; const own = [lo, hi, i]; if (prev && (i - prev[2]) * perCol < 1.2) { lo = Math.min(lo, prev[1]); hi = Math.max(hi, prev[0]); } prev = own; const x = PAD.l + i + .5; g.moveTo(x, y(lo) + .6); g.lineTo(x, y(hi) - .6); }); g.stroke(); continue;
+      }
+      const path = new Path2D(), fill = new Path2D(); let start = null, last = null;
+      const close = () => { if (start != null) { fill.lineTo(last, bottom); fill.lineTo(start, bottom); fill.closePath(); } start = null; };
+      for (const [t, v] of s.points) {
+        if (v == null) { close(); continue; }
+        const x = this.x(t, w);
+        if (start == null) { path.moveTo(x, y(v)); fill.moveTo(x, y(v)); start = x; } else { path.lineTo(x, y(v)); fill.lineTo(x, y(v)); }
+        last = x;
+      }
+      close();
+      if (data.series.length === 1) { const grad = g.createLinearGradient(0, top, 0, bottom); grad.addColorStop(0, color); grad.addColorStop(1, "transparent"); g.globalAlpha = .2; g.fillStyle = grad; g.fill(fill); g.globalAlpha = 1; }
+      g.strokeStyle = color; g.lineWidth = 2; g.stroke(path);
+    }
+    for (const t of data.marks || []) { const x = this.x(t, w); g.fillStyle = css("--critical"); g.beginPath(); g.moveTo(x - 4, top - 8); g.lineTo(x + 4, top - 8); g.lineTo(x, top - 1); g.fill(); }
+    g.restore();
+    // Podpisy linii odniesienia; gdy leza za blisko siebie, zostaje legenda.
+    let prev = null; g.textAlign = "left"; g.font = "600 12px system-ui, 'Segoe UI', sans-serif";
+    for (const r of data.refs || []) { const py = y(r.v); if (prev != null && Math.abs(py - prev) < 18) continue; prev = py; g.fillStyle = css("--ink"); g.fillText(r.label, w - this.right + 8, py); }
+    this.drawOver();
+  }
+  drawOver() {
+    const [g, w, h] = canvas2d(this.over); if (!this.data) return;
+    if (this.drag != null) { const a = this.x(this.drag, w), b = this.x(this.dragTo, w); g.globalAlpha = .18; g.fillStyle = css("--accent"); g.fillRect(Math.min(a, b), PAD.t, Math.abs(b - a), h - PAD.t - PAD.b); g.globalAlpha = 1; }
+    const rows = hoverT == null ? null : this.data.at(hoverT);
+    if (rows) {
+      const x = this.x(rows.t ?? hoverT, w);
+      g.strokeStyle = css("--axis"); g.lineWidth = 1; g.beginPath(); g.moveTo(Math.round(x) + .5, PAD.t); g.lineTo(Math.round(x) + .5, h - PAD.b); g.stroke();
+      for (const r of rows) if (r.v != null) { g.fillStyle = css("--card"); g.beginPath(); g.arc(x, this.y(r.v), 6, 0, 7); g.fill(); g.fillStyle = css(r.color); g.beginPath(); g.arc(x, this.y(r.v), 4, 0, 7); g.fill(); }
+    }
+    this.legend.replaceChildren(...this.data.legend.map((s, i) => { const item = el("span"), key = el("span", "key " + (s.cls || "")); if (s.color) key.style.background = css(s.color); add(item, key, document.createTextNode(s.name + " ")); const v = s.value ?? (rows && rows[i] ? rows[i].text : s.avg); if (v != null) item.append(el("b", "", v)); return item; }));
+    if (this === active && rows && this.tipAt) showTip(...this.tipAt, clock(rows.t ?? hoverT, true), rows.map(r => [r.text, r.name, r.color]));
+  }
+}
+function setHover(t, x, y) {
+  hoverT = t; if (t == null) { active = null; hideTip(); }
+  if (active) active.tipAt = [x, y];
+  for (const c of charts) c.drawOver();
+}
+
+// ------------------------------------------------------------------ zrodla wykresow
+function fpsSeries(a, b, bins, base) {
+  const step = Math.max(.5, (b - a) / bins), out = [];
+  let i = lower(FX, a);
+  for (let t = a; t < b - 1e-6; t += step) {
+    let n = 0, sum = 0; const to = Math.min(b, t + step);
+    while (i < N && FX[i] < to) { n += base ? REAL[i] : 1; sum += FT[i++]; }
+    // Ostatni, niepelny przedzial z garstka klatek dawalby falszywy skok.
+    if (to - t < step * .5 && out.length) break;
+    out.push([(t + to) / 2, n ? 1000 * n / sum : null]);
+  }
+  return out;
+}
+const near = (pts, t) => { let best = null; for (const p of pts) if (best == null || Math.abs(p[0] - t) < Math.abs(best[0] - t)) best = p; return best; };
+const maxOf = (list, floor) => list.reduce((m, v) => v > m ? v : m, floor);
+
+function fpsData(width) {
+  const bins = Math.max(40, width / 4), pts = fpsSeries(...view, bins), low = FG ? fpsSeries(...view, bins, true) : null, lowName = tr("bez generatora", "without generated frames"), refs = fs ? [{ v: fs.avg, label: tr("średnia ", "average ") + nf(fs.avg) }, { v: fs.low1, label: "1% low " + nf(fs.low1) }] : [];
+  return { max: maxOf(pts.map(p => p[1]), 10) * 1.08, refs, series: [{ points: pts, color: "--aqua" }, ...(low ? [{ points: low, color: "--violet" }] : [])],
+    legend: [{ name: "FPS", color: "--aqua", avg: fs && nf(fs.avg) }, ...(low ? [{ name: lowName, color: "--violet", avg: fs && nf(fs.base) }] : []), { name: tr("średnia i 1% low", "average and 1% low"), cls: "dash" }],
+    at: t => { const p = near(pts, t); if (!p) return null; const r = [{ v: p[1], text: nf(p[1]), name: "FPS", color: "--aqua" }]; if (low) { const v = near(low, t)[1]; r.push({ v, text: nf(v), name: lowName, color: "--violet" }); } r.t = p[0]; return r; } };
+}
+function frameData(width) {
+  const cols = Math.floor(width), [a, b] = view, env = Array.from({ length: cols }, () => [Infinity, null]);
+  if (!fs) return { max: 10, series: [], legend: [], at: () => null };
+  for (let i = fs.i0; i < fs.i1; i++) { const c = env[Math.min(cols - 1, Math.max(0, Math.floor((FX[i] - a) / (b - a) * cols)))]; if (FT[i] < c[0]) c[0] = FT[i]; if (c[1] == null || FT[i] > c[1]) c[1] = FT[i]; }
+  // Jedna klatka 900 ms nie moze splaszczyc reszty - os konczy sie wyzej niz typowe zaciecia, reszta jest ucieta.
+  const cap = Math.max(pct(fs.sorted, .999) * 1.6, 1000 / fs.avg * 3), max = fs.worst < cap * 2.5 ? fs.worst * 1.05 : cap, dense = fs.n > cols * 3;
+  const marks = STUTTERS.filter(i => i >= fs.i0 && i < fs.i1).map(i => FX[i]), pts = dense ? null : Array.from({ length: fs.n }, (_, k) => [FX[fs.i0 + k], FT[fs.i0 + k]]);
+  return { max, marks, series: [dense ? { envelope: env, color: "--aqua" } : { points: pts, color: "--aqua" }],
+    sub: tr("Każda klatka, im niżej i równiej, tym płynniej.", "Every frame, the lower and flatter the smoother.") + (fs.worst > max * 1.2 ? " " + tr("Oś jest ucięta, najdłuższa klatka: ", "The axis is cut, longest frame: ") + nf(fs.worst, 1) + " ms." : ""),
+    legend: [{ name: tr("czas klatki", "frame time"), color: "--aqua", avg: nf(1000 / fs.avg, 1) + " ms" }, { name: tr("▼ zacięcia", "▼ stutters"), cls: "none", value: nf(fs.stutters) }],
+    at: t => { const i = Math.min(N - 1, lower(FX, t)); // najdluzsza klatka w okolicy kursora
+      const near = (b - a) / cols; let k = i; for (let j = i; j >= 0 && FX[j] > t - near; j--) if (FT[j] > FT[k]) k = j;
+      if (Math.abs(FX[k] - t) > Math.max(1, near * 3)) return null;
+      const r = [{ v: FT[k], text: nf(FT[k], 1) + " ms", name: tr("czas klatki", "frame time"), color: "--aqua" }]; r.t = FX[k]; return r; } };
+}
+function metricData(keys, floor, cap) {
+  return width => {
+    const i0 = Math.max(0, lower(T, view[0]) - 1), i1 = Math.min(T.length, lower(T, view[1]) + 1), group = Math.max(1, Math.ceil((i1 - i0) / Math.max(60, width / 2)));
+    const series = keys.map(([key, color]) => { const points = []; for (let i = i0; i < i1; i += group) { let s = 0, n = 0; for (let j = i; j < Math.min(i1, i + group); j++) if (M[key].v[j] != null) { s += M[key].v[j]; n++; } points.push([T[Math.min(i1 - 1, i + (group >> 1))], n ? s / n : null]); } return { points, color, key }; });
+    const top = maxOf(series.flatMap(s => s.points.map(p => p[1] ?? 0)), floor);
+    return { max: cap ?? top * 1.08, series,
+      legend: series.map(s => { const m = metricStats(s.key, ...view); return { name: M[s.key].label, color: s.color, avg: m && tr("śr. ", "avg ") + withUnit(s.key, m.avg) }; }),
+      at: t => { const p0 = near(series[0].points, t); if (!p0) return null; const r = series.map(s => { const p = near(s.points, t); return { v: p[1], text: withUnit(s.key, p[1]), name: M[s.key].label, color: s.color }; }); r.t = p0[0]; return r; } };
+  };
+}
+
+// ------------------------------------------------------------------ zakres
+let presets = [];
+function worstWindow() {
+  const w = Math.min(10, END); let best = [Infinity, 0];
+  for (let t = 0; t <= END - w + 1e-6; t += Math.max(1, END / 2000)) { const a = lower(FX, t), b = lower(FX, t + w); if (b - a < 5) continue; let s = 0, m = 0; for (let i = a; i < b; i++) { s += FT[i]; } m = 1000 * (b - a) / s; if (m < best[0]) best = [m, t]; }
+  return [best[1], best[1] + w];
+}
+function rangeBar() {
+  const root = el("div", "card range"), row = el("div", "range-row"), now = el("span", "now");
+  const options = [[tr("Cała sesja", "Whole session"), () => [0, END]]];
+  if (END > 40) options.push([tr("Ostatnie 30 s", "Last 30 s"), () => [END - 30, END]]);
+  if (END > 90) options.push([tr("Ostatnia minuta", "Last minute"), () => [END - 60, END]]);
+  if (HAS_FRAMES && END > 15) options.push([tr("Najgorsze 10 s", "Worst 10 s"), worstWindow]);
+  presets = options.map(([name, range]) => { const b = el("button", "btn", name); b.type = "button"; b.addEventListener("click", () => setView(...range(), b)); row.append(b); return b; });
+  row.append(now);
+  const nav = el("div", "nav"), c = el("canvas"); nav.append(c);
+  nav.title = tr("Przeciągnij, żeby wybrać fragment sesji", "Drag to select a part of the session");
+  let from = null, mode = null, grab = null;
+  const at = e => { const r = nav.getBoundingClientRect(); return Math.min(END, Math.max(0, (e.clientX - r.left) / r.width * END)); };
+  nav.addEventListener("pointerdown", e => {
+    const t = at(e), edge = END / nav.clientWidth * 9, part = view[1] - view[0] < END * .995; nav.setPointerCapture(e.pointerId);
+    if (part && Math.abs(t - view[0]) < edge) { mode = "new"; from = view[1]; } else if (part && Math.abs(t - view[1]) < edge) { mode = "new"; from = view[0]; }
+    else if (part && t > view[0] && t < view[1]) { mode = "move"; grab = t - view[0]; } else { mode = "new"; from = t; }
+  });
+  nav.addEventListener("pointermove", e => {
+    if (!mode) return; const t = at(e);
+    if (mode === "move") { const len = view[1] - view[0], a = Math.min(END - len, Math.max(0, t - grab)); setView(a, a + len); }
+    else if (Math.abs(t - from) > END * .004) setView(Math.min(t, from), Math.max(t, from));
+  });
+  nav.addEventListener("pointerup", () => { mode = null; }); nav.addEventListener("dblclick", () => setView(0, END));
+  const pts = HAS_FRAMES ? fpsSeries(0, END, 400) : T.map((t, i) => [t, (M.gpu_load || M.cpu_load || Object.values(M)[0] || { v: [] }).v[i] ?? null]);
+  charts.push({ drawOver() {}, draw() {
+    const [g, w, h] = canvas2d(c), max = maxOf(pts.map(p => p[1] ?? 0), 1), x = t => t / END * w, y = v => h - 3 - v / max * (h - 8);
+    g.beginPath(); g.moveTo(0, h); for (const [t, v] of pts) g.lineTo(x(t), y(v ?? 0)); g.lineTo(w, h); g.fillStyle = css("--aqua"); g.globalAlpha = .28; g.fill(); g.globalAlpha = 1;
+    const [a, b] = view.map(x); g.fillStyle = css("--card"); g.globalAlpha = .72; g.fillRect(0, 0, a, h); g.fillRect(b, 0, w - b, h); g.globalAlpha = 1;
+    g.fillStyle = css("--accent"); for (const e of [Math.min(w - 4, Math.max(0, a - 2)), Math.min(w - 4, b - 2)]) { g.beginPath(); g.roundRect(e, 4, 4, h - 8, 2); g.fill(); }
+    now.replaceChildren(el("b", "", clock(view[0], true) + " – " + clock(view[1], true)), document.createTextNode("  ·  " + nf(view[1] - view[0], 1) + " s"));
+  } });
+  return add(root, row, nav);
+}
+
+// ------------------------------------------------------------------ kafle i wnioski
+const updates = [];
+function tile(label, compute) {
+  const root = el("div", "card tile"), value = el("div", "mid"), sub = el("div", "sub"); add(root, el("div", "label", label), value, sub);
+  updates.push(() => { const r = compute(); root.hidden = !r; if (r) { value.textContent = r[0]; sub.textContent = r[1]; } });
+  return root;
+}
+function hero() {
+  const root = el("div", "card hero w5"), big = el("div", "big"), num = el("span"), lows = el("div", "lows"); let shown = 0, raf = 0;
+  add(big, num, el("small", "", "FPS"));
+  const base = el("div", "sub"); base.hidden = !FG;
+  add(root, add(el("div"), el("div", "label", tr("Średni FPS", "Average FPS")), big, base), lows);
+  updates.push(() => { base.textContent = fs ? tr("w tym ", "including ") + nf(fs.base) + tr(" policzonych przez grę, reszta z generatora", " rendered by the game, the rest generated") : ""; });
+  const cells = [["1% low", "low1"], ["0.1% low", "low01"]].map(([name, key]) => { const c = el("div"), v = el("div", "mid"), m = el("div", "meter"), i = el("i"), s = el("div", "sub"); add(c, el("div", "label", name), v, add(m, i), s); lows.append(c); return [key, v, i, s]; });
+  updates.push(() => {
+    cancelAnimationFrame(raf); const to = fs ? fs.avg : 0, from = shown, start = performance.now(), still = matchMedia("(prefers-reduced-motion: reduce)").matches || document.hidden;
+    const step = now => { const k = still ? 1 : Math.min(1, (now - start) / 600), e = 1 - (1 - k) ** 3; shown = from + (to - from) * e; num.textContent = fs ? nf(shown) : "—"; if (k < 1) raf = requestAnimationFrame(step); }; step(start);
+    for (const [key, v, i, s] of cells) { const share = fs ? fs[key] / fs.avg * 100 : 0; v.textContent = fs ? nf(fs[key]) : "—"; i.style.width = Math.min(100, share) + "%"; s.textContent = fs ? nf(share) + tr("% średniej", "% of average") : ""; }
+  });
+  return root;
+}
+const range2 = m => tr("śr. ", "avg ") + nf(m.avg) + " · min " + nf(m.min);
+function insights() {
+  const out = [], rate = fs ? fs.stutters / ((view[1] - view[0]) / 60) : 0;
+  const put = (level, title, text) => out.push([level, title, text]);
+  if (fs) {
+    const ratio = fs.low1 / fs.avg;
+    put(ratio >= .7 ? "good" : ratio >= .5 ? "info" : "warning", ratio >= .7 ? tr("Równa płynność", "Even frame pacing") : ratio >= .5 ? tr("Zauważalne spadki", "Noticeable drops") : tr("Duże wahania płynności", "Uneven frame pacing"),
+      tr("1% low to ", "The 1% low is ") + nf(ratio * 100) + tr("% średniego FPS.", "% of the average FPS."));
+    put(rate < 1 ? "good" : rate < 6 ? "info" : "warning", fs.stutters ? tr("Zacięcia: ", "Stutters: ") + nf(fs.stutters) : tr("Bez zacięć", "No stutters"),
+      fs.stutters ? tr("Czyli ", "That is ") + nf(rate, 1) + tr(" na minutę, łącznie ", " per minute, together ") + nf(fs.stutterShare, 1) + tr("% czasu.", "% of the time.") : tr("Żadna klatka nie odstawała wyraźnie od sąsiednich.", "No frame stood out clearly from its neighbours."));
+  }
+  const gpu = metricStats("gpu_load", ...view);
+  if (gpu && fs) {
+    const full = gpu.vals.filter(v => v >= 95).length / gpu.n * 100;
+    if (full >= 60) put("info", tr("Ogranicza karta graficzna", "Limited by the GPU"), tr("GPU było w pełni obciążone przez ", "The GPU was fully loaded for ") + nf(full) + tr("% czasu. FPS podniosą niższe detale albo upscaling.", "% of the time. Lower settings or upscaling would raise FPS."));
+    else if (gpu.avg < 85) put("info", tr("Karta graficzna ma zapas", "The GPU has headroom"), tr("Średnie obciążenie GPU to ", "Average GPU load is ") + nf(gpu.avg) + tr("%. Ogranicza procesor, limit FPS albo V-Sync.", "%. The CPU, an FPS cap or V-Sync is the limit."));
+  }
+  let hot = null;
+  for (const key of ["cpu_temp", "gpu_temp", "gpu_hotspot", "gpu_mem_temp"]) { const m = metricStats(key, ...view); if (!m || M[key].warn == null) continue; const level = m.max >= M[key].crit ? 2 : m.max >= M[key].warn ? 1 : 0; if (!hot || level > hot.level) hot = { level, key, m }; }
+  if (hot) put(["good", "warning", "critical"][hot.level], [tr("Temperatury w normie", "Temperatures are fine"), tr("Podwyższona temperatura", "Elevated temperature"), tr("Bardzo wysoka temperatura", "Very high temperature")][hot.level],
+    M[hot.key].label + ": " + tr("najwyżej ", "peak ") + withUnit(hot.key, hot.m.max) + tr(", średnio ", ", average ") + withUnit(hot.key, hot.m.avg) + ".");
+  for (const key of ["vram_usage", "ram_usage"]) { const m = metricStats(key, ...view); if (m && m.max >= M[key].crit) put("warning", tr("Kończy się pamięć", "Running out of memory"), M[key].label + ": " + tr("najwyżej ", "peak ") + withUnit(key, m.max) + "."); }
+  return out;
+}
+function insightsCard(size) {
+  const root = el("section", "card " + size), list = el("ul", "insights"); add(root, el("h2", "", tr("Wnioski", "Insights")), list);
+  updates.push(() => { const items = insights(); root.hidden = !items.length; list.replaceChildren(...items.map(([level, title, text]) => add(el("li"), el("span", "badge " + level, { good: "✓", warning: "!", critical: "!!", info: "i" }[level]), add(el("div"), el("b", "", title), el("span", "sub", text))))); });
+  return root;
+}
+function percentiles() {
+  const root = el("section", "card w6"), bars = el("div", "bars"); add(root, el("h2", "", tr("Rozkład FPS", "FPS distribution")), el("p", "sub", tr("Przez 99% klatek gra działała szybciej niż „1% low”.", "99% of frames were faster than the “1% low”.")), bars);
+  const rows = [["0.1% low", "low01"], ["1% low", "low1"], ["5% low", "p5"], [tr("Mediana", "Median"), "median"], [tr("Najlepsze 5%", "Best 5%"), "p95"]].map(([name, key]) => { const f = el("div", "fill"), v = el("b"); bars.append(add(el("div", "bar"), el("span", "label", name), add(el("div", "track"), f, v))); return [key, f, v]; });
+  updates.push(() => { root.hidden = !fs; if (fs) for (const [key, f, v] of rows) { f.style.width = `calc((100% - 48px) * ${Math.min(1, fs[key] / fs.p95)})`; v.textContent = nf(fs[key]); } });
+  return root;
+}
+function histogram() {
+  const root = el("section", "card w6"), plot = el("div", "plot small"), c = el("canvas"); let bars = [];
+  add(root, el("h2", "", tr("Histogram czasu klatki", "Frame time histogram")), el("p", "sub", tr("Udział klatek [%] według czasu [ms]. Wąski szczyt = równa płynność. Bez 0,5% najdłuższych.", "Share of frames [%] by time [ms]. A narrow peak = even pacing. The longest 0.5% are left out.")), add(plot, c));
+  const chart = { drawOver() {}, hover: -1, draw() {
+    root.hidden = !fs; if (!fs) return;
+    const [g, w, h] = canvas2d(c), lo = pct(fs.sorted, .001), hi = Math.max(pct(fs.sorted, .995), lo + 1), count = Math.max(8, Math.min(44, Math.floor((w - PAD.l - PAD.r) / 11))), step = (hi - lo) / count, bins = new Array(count).fill(0);
+    for (let i = lower(fs.sorted, lo); i < fs.n; i++) { const b = Math.floor((fs.sorted[i] - lo) / step); if (b >= count) break; bins[b]++; }
+    const share = bins.map(b => b / fs.n * 100), yt = ticks(maxOf(share, .1), 3), max = yt[yt.length - 1], bottom = h - PAD.b, y = v => bottom - v / max * (bottom - PAD.t), bw = (w - PAD.l - PAD.r) / count;
+    g.font = "12px system-ui, 'Segoe UI', sans-serif"; g.textBaseline = "middle";
+    for (const v of yt) { g.strokeStyle = css(v ? "--grid" : "--axis"); g.beginPath(); g.moveTo(PAD.l, Math.round(y(v)) + .5); g.lineTo(w - PAD.r, Math.round(y(v)) + .5); g.stroke(); g.fillStyle = css("--ink-2"); g.textAlign = "right"; g.fillText(nf(v, v % 1 ? 1 : 0), PAD.l - 8, y(v)); }
+    g.textAlign = "center"; for (let i = 0; i <= 5; i++) g.fillText(nf(lo + (hi - lo) * i / 5, 1), PAD.l + (w - PAD.l - PAD.r - 14) * i / 5 + 4, h - 9);
+    share.forEach((v, i) => { if (!v) return; const bh = Math.max(1, bottom - y(v)), width = Math.min(24, bw - 2); g.fillStyle = css("--aqua"); g.globalAlpha = this.hover < 0 || this.hover === i ? 1 : .45; g.beginPath(); g.roundRect(PAD.l + i * bw + (bw - width) / 2, bottom - bh, width, bh, [Math.min(4, bh), Math.min(4, bh), 0, 0]); g.fill(); }); g.globalAlpha = 1;
+    bars = share.map((v, i) => [PAD.l + i * bw, bw, `${nf(lo + i * step, 1)}–${nf(lo + (i + 1) * step, 1)} ms`, v]);
+  } };
+  charts.push(chart);
+  const point = (i, x, y) => { if (i !== chart.hover) { chart.hover = i; chart.draw(); } if (i < 0) return hideTip(); showTip(x, y, bars[i][2], [[nf(bars[i][3], 1) + "%", tr("klatek", "of frames"), "--aqua"]]); };
+  plot.addEventListener("pointermove", e => { const x = e.clientX - plot.getBoundingClientRect().left; point(bars.findIndex(b => x >= b[0] && x < b[0] + b[1]), e.clientX, e.clientY); });
+  plot.addEventListener("pointerleave", () => point(-1)); plot.addEventListener("blur", () => point(-1));
+  plot.tabIndex = 0; plot.setAttribute("role", "img"); plot.setAttribute("aria-label", tr("Histogram czasu klatki", "Frame time histogram"));
+  plot.addEventListener("keydown", e => { const d = { ArrowLeft: -1, ArrowRight: 1 }[e.key]; if (!d || !bars.length) return; e.preventDefault(); const i = Math.min(bars.length - 1, Math.max(0, chart.hover + d)), r = plot.getBoundingClientRect(); point(i, r.left + bars[i][0], r.top + 60); });
+  return root;
+}
+function bands() {
+  const root = el("section", "card w6"), seg = el("div", "seg"), legend = el("div", "legend"), edges = [0, 30, 60, 90, 144, Infinity], names = ["< 30", "30–60", "60–90", "90–144", "≥ 144"];
+  add(root, el("h2", "", tr("Czas w przedziałach FPS", "Time in FPS ranges")), el("p", "sub", tr("Jaką część czasu gra działała w danym zakresie.", "How much of the time the game ran in each range.")), seg, legend);
+  updates.push(() => {
+    root.hidden = !fs; if (!fs) return; const time = [0, 0, 0, 0, 0];
+    for (const ms of fs.sorted) { const f = 1000 / ms; time[edges.findIndex((e, i) => f >= e && f < edges[i + 1])] += ms; }
+    const share = time.map(t => t / fs.sum * 100);
+    seg.replaceChildren(...share.map((s, i) => { if (s < .05) return null; const d = el("div"); d.style.cssText = `flex:${s} 1 0;background:var(--b${i});color:var(--b${i}t)`; if (s < 12) d.style.padding = 0; else d.textContent = nf(s) + "%"; const text = `${names[i]} FPS: ${nf(s, 1)}%`; d.tabIndex = 0; d.setAttribute("role", "img"); d.setAttribute("aria-label", text);
+      const show = () => { const r = d.getBoundingClientRect(); showTip(r.left + r.width / 2, r.top - 24, names[i] + " FPS", [[nf(s, 1) + "%", tr("czasu", "of the time"), "--b" + i], [clock(time[i] / 1000), "", null]]); }; d.addEventListener("pointerenter", show); d.addEventListener("focus", show); d.addEventListener("pointerleave", hideTip); d.addEventListener("blur", hideTip); return d; }).filter(Boolean));
+    legend.replaceChildren(...names.map((n, i) => { const k = el("span", "key box"); k.style.background = `var(--b${i})`; return add(el("span"), k, document.createTextNode(n), share[i] >= .05 && share[i] < 12 ? el("b", "", " " + nf(share[i], 1) + "%") : null); }));
+  });
+  return root;
+}
+function stutterCard() {
+  const root = el("section", "card w6"), list = el("div", "stutters"), sub = el("p", "sub"); add(root, el("h2", "", tr("Najdłuższe zacięcia", "Longest stutters")), sub, list);
+  const top = [...STUTTERS].sort((a, b) => FT[b] - FT[a]).slice(0, 12);
+  sub.textContent = top.length ? tr("Kliknij, żeby zobaczyć 5 sekund wokół zacięcia. Zacięcie to klatka co najmniej 2,5× dłuższa od średniej z 60 poprzednich.", "Click to see the 5 seconds around a stutter. A stutter is a frame at least 2.5× longer than the average of the previous 60.") : tr("W tej sesji nie było zacięć.", "There were no stutters in this session.");
+  for (const i of top) { const b = el("button", "btn", nf(FT[i]) + " ms"); b.type = "button"; b.append(el("span", "", clock(FX[i], true))); b.addEventListener("click", () => { setView(Math.max(0, FX[i] - 2.5), Math.min(END, FX[i] + 2.5)); frameChart.root.scrollIntoView({ behavior: "smooth", block: "center" }); }); list.append(b); }
+  return root;
+}
+function table(head, rows) { const t = el("table"), h = el("tr"), b = el("tbody"); head.forEach(x => h.append(el("th", "", x))); rows.forEach(r => { const tr_ = el("tr"); r.forEach(x => tr_.append(el("td", "", x))); b.append(tr_); }); return add(t, add(el("thead"), h), b); }
+function summaryTable() {
+  const root = el("section", "card w12"), box = el("div", "scroll"); add(root, el("h2", "", tr("Wszystkie metryki", "All metrics")), box);
+  updates.push(() => box.replaceChildren(table([tr("Metryka", "Metric"), "Min", tr("Średnia", "Average"), "95%", "Max"], Object.keys(M).map(k => [k, metricStats(k, ...view)]).filter(x => x[1]).map(([k, m]) => [M[k].label, ...[m.min, m.avg, m.p95, m.max].map(v => withUnit(k, v))]))));
+  return root;
+}
+function dataTable() {
+  const root = el("details", "card w12"), box = el("div", "scroll"); add(root, el("summary", "", tr("Dane z wykresów w tabeli", "Chart data as a table")), box);
+  const fill = () => {
+    if (!root.open) return; const rows = Math.min(60, Math.max(1, lower(T, view[1]) - lower(T, view[0]))), step = (view[1] - view[0]) / rows, keys = Object.keys(M), out = [];
+    for (let r = 0; r < rows; r++) { const a = view[0] + r * step, b = a + step, i0 = lower(FX, a), i1 = lower(FX, b), cells = keys.map(k => metricStats(k, a, b - 1e-9)); if (i1 === i0 && cells.every(c => !c)) continue; let s = 0, m = 0; for (let i = i0; i < i1; i++) { s += FT[i]; m = Math.max(m, FT[i]); }
+      out.push([clock(a, true), ...(HAS_FRAMES ? [i1 > i0 ? nf(1000 * (i1 - i0) / s) : "—", i1 > i0 ? nf(m, 1) + " ms" : "—"] : []), ...cells.map((c, k) => c ? withUnit(keys[k], c.avg) : "—")]); }
+    box.replaceChildren(table([tr("Czas", "Time"), ...(HAS_FRAMES ? ["FPS", tr("Najdłuższa klatka", "Longest frame")] : []), ...keys.map(k => M[k].label)], out));
+  };
+  root.addEventListener("toggle", fill); updates.push(fill); return root;
+}
+
+// ------------------------------------------------------------------ strona
+let pending = false;
+function setView(a, b, button) {
+  const min = Math.min(END, .5); if (b - a < min) { const c = (a + b) / 2; a = Math.max(0, Math.min(END - min, c - min / 2)); b = a + min; }
+  view = [Math.max(0, a), Math.min(END, b)]; button ??= view[0] <= 0 && view[1] >= END ? presets[0] : null;
+  for (const p of presets) p.setAttribute("aria-pressed", String(p === button));
+  if (!pending) { pending = true; requestAnimationFrame(() => { pending = false; refresh(); }); }
+}
+function refresh() { fs = HAS_FRAMES ? frameStats(...view) : null; updates.forEach(u => u()); charts.forEach(c => c.draw()); }
+const has = keys => keys.filter(([k]) => M[k]);
+const app = document.getElementById("app"), title = D.game || tr("Sesja bez gry", "Session without a game");
+document.title = title + " · ArtVitals";
+{
+  const top = el("header", "top"), names = el("div", "names"), chips = el("div", "chips");
+  top.insertAdjacentHTML("beforeend", '<svg class="logo" viewBox="0 0 32 32" aria-hidden="true"><defs><linearGradient id="lg" x2="0" y2="1"><stop stop-color="#409eff"/><stop offset="1" stop-color="#1462d6"/></linearGradient></defs><rect width="32" height="32" rx="8" fill="url(#lg)"/><g fill="#fff"><rect x="8" y="18" width="4" height="7" rx="1.5"/><rect x="14.5" y="11" width="4" height="14" rx="1.5"/><rect x="21" y="15" width="4" height="10" rx="1.5"/></g></svg>');
+  const chip = (k, v) => v && chips.append(add(el("div", "chip"), el("span", "", k), document.createTextNode(v)));
+  chip(tr("Data", "Date"), D.date.slice(0, 16)); chip(tr("Czas", "Length"), clock(END)); chip("CPU", D.cpu && D.cpu.replace(/\((R|TM)\)/g, "")); chip("GPU", D.gpu && D.gpu + (D.vramTotalMb ? ` · ${nf(D.vramTotalMb / 1024)} GB` : "")); chip("RAM", D.ramTotalGb && nf(D.ramTotalGb) + " GB"); if (HAS_FRAMES) chip(tr("Klatki", "Frames"), nf(N));
+  add(names, el("div", "eyebrow", tr("ArtVitals · raport z sesji", "ArtVitals · session report")), el("h1", "", title), chips);
+  const theme = el("button", "btn"), print = el("button", "btn", tr("Drukuj / PDF", "Print / PDF")); theme.type = print.type = "button";
+  const root = document.documentElement, apply = t => { root.dataset.theme = t; theme.textContent = t === "dark" ? tr("Jasny motyw", "Light theme") : tr("Ciemny motyw", "Dark theme"); };
+  apply(matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark");
+  theme.addEventListener("click", () => { apply(root.dataset.theme === "dark" ? "light" : "dark"); refresh(); }); print.addEventListener("click", () => window.print());
+  let before = null; addEventListener("beforeprint", () => { before = root.dataset.theme; apply("light"); refresh(); }); addEventListener("afterprint", () => { apply(before); refresh(); });
+  add(app, add(top, names, theme, print), rangeBar());
+}
+const grid = el("div", "grid"); app.append(grid);
+const tiles = el("div", "tiles " + (HAS_FRAMES ? "w7" : "w12"));
+const peak = (key, label) => M[key] && tile(label, () => { const m = metricStats(key, ...view); return m && [withUnit(key, m.max), range2(m)]; });
+add(tiles,
+  HAS_FRAMES ? tile(tr("Zacięcia", "Stutters"), () => fs && [nf(fs.stutters), tr("najdłuższa klatka ", "longest frame ") + nf(fs.worst) + " ms"]) : null,
+  M.gpu_load ? tile(tr("Obciążenie GPU", "GPU load"), () => { const m = metricStats("gpu_load", ...view); return m && [nf(m.avg) + "%", "max " + nf(m.max) + "%"]; }) : null,
+  M.cpu_load ? tile(tr("Obciążenie CPU", "CPU load"), () => { const m = metricStats("cpu_load", ...view); return m && [nf(m.avg) + "%", "max " + nf(m.max) + "%"]; }) : null,
+  peak("gpu_temp", tr("Najwyższa temp. GPU", "Peak GPU temp.")), peak("cpu_temp", tr("Najwyższa temp. CPU", "Peak CPU temp.")),
+  M.gpu_power || M.cpu_power ? tile(M.gpu_power && M.cpu_power ? tr("Pobór mocy CPU + GPU", "CPU + GPU power") : M.gpu_power ? tr("Pobór mocy GPU", "GPU power") : tr("Pobór mocy CPU", "CPU power"), () => { const w = ["cpu_power", "gpu_power"].reduce((s, k) => s + (metricStats(k, ...view)?.avg ?? 0), 0), wh = w * (view[1] - view[0]) / 3600; return [nf(w) + " W", tr("zużyta energia: ", "energy used: ") + nf(wh, wh < 10 ? 1 : 0) + " Wh"]; }) : null);
+if (HAS_FRAMES) grid.append(hero());
+grid.append(tiles);
+let frameChart = null;
+if (HAS_FRAMES) {
+  grid.append(new TimeChart({ title: "FPS", sub: tr("Przeciągnij po wykresie, żeby przybliżyć. Dwuklik wraca do całości.", "Drag across a chart to zoom in. Double-click to reset."), size: "w8", plot: "tall", right: 96, data: fpsData }).root, insightsCard("w4"));
+  frameChart = new TimeChart({ title: tr("Czas klatki [ms]", "Frame time [ms]"), size: "w12", data: frameData }); grid.append(frameChart.root, percentiles(), histogram(), bands(), stutterCard());
+} else {
+  const note = el("section", "card w12"); grid.append(add(note, el("h2", "", tr("Bez pomiaru FPS", "No FPS data")), el("p", "sub", tr("W trakcie nagrania nie było gry na pełnym ekranie albo ArtVitals działał bez uprawnień administratora.", "There was no fullscreen game during the recording, or ArtVitals was running without administrator rights.")))); grid.append(insightsCard("w12"));
+}
+for (const [name, unit, keys, floor, cap] of [
+  [tr("Obciążenie", "Load"), "%", [["cpu_load", "--blue"], ["gpu_load", "--orange"]], 100, 100],
+  [tr("Temperatury", "Temperatures"), "°C", [["cpu_temp", "--blue"], ["gpu_temp", "--orange"], ["gpu_hotspot", "--violet"], ["gpu_mem_temp", "--green"]], 60],
+  [tr("Pobór mocy", "Power draw"), "W", [["cpu_power", "--blue"], ["gpu_power", "--orange"]], 50],
+  [tr("Zegary", "Clocks"), "MHz", [["cpu_clock", "--blue"], ["gpu_clock", "--orange"]], 1000],
+  [tr("Pamięć", "Memory"), "%", [["ram_usage", "--violet"], ["vram_usage", "--green"]], 100, 100],
+  [tr("Wentylatory", "Fans"), "RPM", [["fan_speed", "--violet"]], 500],
+  [tr("Dysk", "Disk"), "MB/s", [["disk_read", "--violet"], ["disk_write", "--yellow"]], 1],
+  [tr("Sieć", "Network"), "Mb/s", [["net_down", "--violet"], ["net_up", "--yellow"]], 1],
+]) { const k = has(keys); if (k.length) grid.append(new TimeChart({ title: `${name} [${unit}]`, size: "w6", plot: "small", data: metricData(k, floor, cap) }).root); }
+grid.append(summaryTable(), dataTable());
+app.append(el("footer", "", `ArtVitals ${D.version} · ${D.exe || "—"} · ${D.date} · ` + tr("1% i 0.1% low liczone z percentyla czasu klatki", "1% and 0.1% lows are frame time percentiles")));
+let timer = 0; addEventListener("resize", () => { clearTimeout(timer); timer = setTimeout(() => charts.forEach(c => c.draw()), 80); });
+setView(0, END);
+</script>
+</body>
+</html>

@@ -104,6 +104,49 @@ fn store(data: &mut SensorData, t: f32, history_len: usize) {
     data.net_adapters = vec!["Ethernet".to_owned()];
 }
 
+/// Klatki do nagrania w trybie demo: ten sam przebieg FPS co na kartach, z rzadkimi zacieciami.
+struct DemoFrames {
+    start: Instant,
+}
+
+impl crate::recording::FrameSource for DemoFrames {
+    fn game(&self) -> Option<(u32, String)> {
+        Some((1, "game.exe".to_owned()))
+    }
+
+    /// Znaczniki w mikrosekundach od startu programu. Klatki zawsze od zera, zeby kolejne
+    /// wywolania dawaly ten sam ciag.
+    fn frames_since(&self, _pid: u32, after: i64) -> Vec<(i64, f32)> {
+        let now = self.now();
+        let (mut stamp, mut index, mut frames) = (0i64, 0u32, Vec::new());
+        loop {
+            let t = stamp as f32 / 1e6;
+            let spike = if index % 977 == 976 { 28.0 } else { 0.0 };
+            let ms = 1000.0 / (142.0 + 12.0 * wave(t, 1.0)) + 0.9 * (index as f32 * 1.7).sin() + spike;
+            stamp += (ms * 1000.0) as i64;
+            index += 1;
+            if stamp > now {
+                return frames;
+            }
+            if stamp > after {
+                frames.push((stamp, ms));
+            }
+        }
+    }
+
+    fn now(&self) -> i64 {
+        self.start.elapsed().as_micros() as i64
+    }
+
+    fn frequency(&self) -> f64 {
+        1e6
+    }
+
+    fn is_running(&self, _pid: u32) -> bool {
+        true
+    }
+}
+
 impl SensorHub {
     /// Petla trybu demo zamiast prawdziwych czujnikow.
     pub(super) fn run_demo(self, ctx: eframe::egui::Context) {
@@ -121,9 +164,13 @@ impl SensorHub {
         while !self.stop.load(std::sync::atomic::Ordering::Relaxed) {
             let history_len = self.history_len.load(std::sync::atomic::Ordering::Relaxed).max(2);
             store(&mut self.lock(), start.elapsed().as_secs_f32(), history_len);
+            self.record_tick(Some(&DemoFrames { start }), &ctx);
             ctx.request_repaint();
             let interval = self.interval_ms.load(std::sync::atomic::Ordering::Relaxed);
-            std::thread::sleep(Duration::from_millis(interval));
+            let read = Instant::now();
+            while read.elapsed() < Duration::from_millis(interval) && !self.recorder.needs_tick() {
+                std::thread::sleep(Duration::from_millis(20));
+            }
         }
     }
 }

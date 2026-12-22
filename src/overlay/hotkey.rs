@@ -1,4 +1,5 @@
-//! Globalne skroty klawiszowe: pokaz/ukryj overlay w grze oraz otworz/zamknij okno konfiguracji.
+//! Globalne skroty klawiszowe: pokaz/ukryj overlay w grze, otworz/zamknij okno konfiguracji,
+//! start/stop nagrywania sesji.
 //!
 //! `GlobalHotKeyManager` musi powstac w watku z petla komunikatow Win32 - czyli
 //! w glownym watku eframe (tworzymy go w `OverlayApp::new`).
@@ -20,20 +21,25 @@ pub enum HotkeySlot {
     Overlay,
     /// Otworz/zamknij okno konfiguracji.
     Settings,
+    /// Zacznij/zakoncz nagrywanie sesji.
+    Recording,
 }
 
 impl HotkeySlot {
-    fn index(self) -> usize {
+    pub const ALL: [HotkeySlot; 3] = [HotkeySlot::Overlay, HotkeySlot::Settings, HotkeySlot::Recording];
+
+    pub fn index(self) -> usize {
         match self {
             HotkeySlot::Overlay => 0,
             HotkeySlot::Settings => 1,
+            HotkeySlot::Recording => 2,
         }
     }
 }
 
 pub struct Hotkeys {
     manager: Option<GlobalHotKeyManager>,
-    current: [Option<HotKey>; 2],
+    current: [Option<HotKey>; HotkeySlot::ALL.len()],
     /// Identyfikatory wcisnietych skrotow od ostatniego sprawdzenia.
     pressed: Arc<Mutex<Vec<u32>>>,
 }
@@ -54,7 +60,7 @@ impl Hotkeys {
                 ctx.request_repaint();
             }
         }));
-        Self { manager, current: [None, None], pressed }
+        Self { manager, current: [None; HotkeySlot::ALL.len()], pressed }
     }
 
     /// Rejestruje nowy skrot w danym miejscu. Przy bledzie (np. skrot zajety przez inny
@@ -68,7 +74,7 @@ impl Hotkeys {
         if self.current[i] == Some(hotkey) {
             return Ok(());
         }
-        if self.current[1 - i] == Some(hotkey) {
+        if self.current.contains(&Some(hotkey)) {
             return Err(format!(
                 "{} \"{text}\" {}",
                 tr("Skrót", "Shortcut"),
@@ -106,7 +112,7 @@ impl Hotkeys {
         let ids: Vec<u32> = self.pressed.lock().map(|mut q| std::mem::take(&mut *q)).unwrap_or_default();
         ids.into_iter()
             .filter_map(|id| {
-                [HotkeySlot::Overlay, HotkeySlot::Settings]
+                HotkeySlot::ALL
                     .into_iter()
                     .find(|slot| self.current[slot.index()].is_some_and(|h| h.id() == id))
             })

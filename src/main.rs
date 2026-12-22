@@ -16,6 +16,7 @@ mod i18n;
 mod icons;
 mod metrics;
 mod overlay;
+mod recording;
 mod sensors;
 mod single_instance;
 mod widgets;
