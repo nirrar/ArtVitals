@@ -8,6 +8,12 @@ Wersjonowanie semantyczne (`MAJOR.MINOR.PATCH`), numer w `Cargo.toml`:
 Wersja jest widoczna w oknie konfiguracji (przy tytule), w podpowiedzi ikony w zasobniku
 i w pierwszej linii `overlay.log` (obok exe w wersji portable albo w `%APPDATA%\ArtVitals`).
 
+## [0.9.1] - 2026-12-22
+### Poprawione
+- Overlay niewidoczny w niektórych grach (np. The Outer Worlds 2) mimo trybu bez ramki: system spychał
+  jego okno pod grę, a program ustawiał „zawsze na wierzchu” tylko przy starcie. Teraz pozycja jest
+  sprawdzana co ok. 0,5 s i w razie potrzeby przywracana, bez odbierania grze fokusu.
+
 ## [0.9.0] - 2026-12-14
 ### Dodane
 - Metryki dysku: odczyt i zapis (MB/s, od 1000 w GB/s) oraz aktywność dysku w % (jak „Aktywny czas”

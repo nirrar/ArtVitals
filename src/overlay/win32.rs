@@ -9,7 +9,9 @@
 //!    (WM_NCCALCSIZE, opisany u nich "HACK" dajacy linie 1 px u gory) - na overlayu byla to szara
 //!    linia na gornej krawedzi ekranu. Przejmujemy WM_NCCALCSIZE (subclassing okna): caly
 //!    prostokat okna jest obszarem klienta, bez przesuniecia.
-//! 3. Zrzut okna konfiguracji (do rozmytego tla): eframe nie obsluguje zrzutow okien
+//! 3. Kolejnosc okien: Windows potrafi zepchnac overlay pod gre mimo stylu WS_EX_TOPMOST
+//!    (styl zostaje, pozycja nie), a winit ustawia ja tylko raz - pilnujemy jej sami.
+//! 4. Zrzut okna konfiguracji (do rozmytego tla): eframe nie obsluguje zrzutow okien
 //!    rysowanych w trybie "immediate", wiec kopiujemy piksele z ekranu przez GDI.
 //!
 //! Okna szukamy po tytule i weryfikujemy, ze naleza do naszego procesu.
@@ -29,9 +31,10 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
 use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
-    FindWindowW, GWL_EXSTYLE, GetClientRect, GetWindowLongW, GetWindowThreadProcessId, LWA_ALPHA, SWP_FRAMECHANGED,
+    FindWindowW, GW_HWNDPREV, GWL_EXSTYLE, GetClientRect, GetForegroundWindow, GetWindow, GetWindowLongW,
+    GetWindowThreadProcessId, HWND_NOTOPMOST, HWND_TOPMOST, IsWindowVisible, LWA_ALPHA, SWP_FRAMECHANGED,
     SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetLayeredWindowAttributes, SetWindowPos, WM_NCCALCSIZE,
-    WS_EX_LAYERED,
+    WS_EX_LAYERED, WS_EX_TOPMOST,
 };
 use windows::core::HSTRING;
 
@@ -71,6 +74,46 @@ pub fn fix_overlay_window(title: &str) -> LayeredFix {
         remove_top_border(hwnd);
     }
     LayeredFix::Applied
+}
+
+/// Przywraca overlay na wierzch, gdy lezy pod zwyklym oknem albo pod gra.
+/// Zwraca `true`, gdy trzeba bylo go podniesc.
+pub fn keep_on_top(title: &str) -> bool {
+    let Some(hwnd) = find_own_window(title) else {
+        return false;
+    };
+    if !unsafe { is_covered(hwnd) } {
+        return false;
+    }
+    let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+    // Najpierw NOTOPMOST: styl WS_EX_TOPMOST moze byc nadal ustawiony, choc okno stracilo pozycje.
+    for position in [HWND_NOTOPMOST, HWND_TOPMOST] {
+        if let Err(err) = unsafe { SetWindowPos(hwnd, Some(position), 0, 0, 0, 0, flags) } {
+            log::debug!("SetWindowPos (overlay na wierzch) nieudane: {err}");
+            return false;
+        }
+    }
+    true
+}
+
+/// Czy nad oknem lezy widoczne okno bez stylu "zawsze na wierzchu" albo gra na pierwszym planie
+/// (ta moze sama byc "zawsze na wierzchu"). Inne nakladki, np. Discorda, nie licza sie -
+/// inaczej walczylibysmy z nimi o miejsce.
+unsafe fn is_covered(hwnd: HWND) -> bool {
+    unsafe {
+        let foreground = GetForegroundWindow();
+        let mut current = hwnd;
+        while let Ok(above) = GetWindow(current, GW_HWNDPREV) {
+            let topmost = GetWindowLongW(above, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 != 0;
+            if !topmost && IsWindowVisible(above).as_bool()
+                || above == foreground && crate::sensors::fps::is_game_window(above)
+            {
+                return true;
+            }
+            current = above;
+        }
+        false
+    }
 }
 
 /// Wylacza obwodke, zaokraglenia i cien rysowane przez DWM. Bledy sa tylko logowane -

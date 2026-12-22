@@ -481,7 +481,7 @@ fn has_game_window(pid: u32) -> bool {
     search.found
 }
 
-unsafe fn is_game_window(hwnd: HWND) -> bool {
+pub(crate) unsafe fn is_game_window(hwnd: HWND) -> bool {
     unsafe {
         if !IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool() || hwnd == GetShellWindow() {
             return false;

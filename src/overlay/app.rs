@@ -18,7 +18,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use super::hotkey::{HotkeySlot, Hotkeys};
 use super::tray::{Tray, TrayCommand};
 use crate::single_instance::InstanceGuard;
-use super::win32::{LayeredFix, fix_overlay_window};
+use super::win32::{LayeredFix, fix_overlay_window, keep_on_top};
 use super::watcher::ConfigWatcher;
 use crate::config::{self, Config, PanelTheme, WidgetConfig, WidgetKind, default_accent, default_icon};
 use crate::metrics::Metric;
@@ -26,6 +26,8 @@ use crate::sensors::SensorHub;
 use crate::widgets::{self, PaintContext, WidgetValues};
 
 const AUTOSAVE_DELAY: Duration = Duration::from_millis(600);
+/// Co ile sprawdzac, czy overlay nie wyladowal pod gra.
+const ON_TOP_CHECK_INTERVAL: Duration = Duration::from_millis(500);
 
 /// Operacje na kartach zbierane w trakcie rysowania UI i wykonywane po nim.
 pub(super) enum WidgetAction {
@@ -47,6 +49,7 @@ pub struct OverlayApp {
     show_requested: Arc<AtomicBool>,
     /// Ile klatek jeszcze probowac naprawic styl okna overlaya (patrz `win32`).
     layered_fix_attempts: u32,
+    last_on_top_check: Instant,
     watcher: ConfigWatcher,
     pub(super) settings_open: bool,
     pub(super) settings: super::settings::SettingsState,
@@ -92,6 +95,7 @@ impl OverlayApp {
             tray,
             show_requested,
             layered_fix_attempts: 600,
+            last_on_top_check: Instant::now(),
             dirty_since: None,
             last_saved_text,
             status,
@@ -234,6 +238,17 @@ impl OverlayApp {
                 log::error!("SetLayeredWindowAttributes: {err}");
                 self.layered_fix_attempts = 0;
             }
+        }
+    }
+
+    /// Wywolywane przy kazdej klatce - overlay i tak budzi sie po kazdym odczycie czujnikow.
+    fn keep_overlay_on_top(&mut self) {
+        if !self.config.overlay_visible || self.last_on_top_check.elapsed() < ON_TOP_CHECK_INTERVAL {
+            return;
+        }
+        self.last_on_top_check = Instant::now();
+        if keep_on_top(crate::OVERLAY_TITLE) {
+            log::info!("Overlay byl przykryty innym oknem - przywrocono na wierzch");
         }
     }
 
@@ -398,6 +413,7 @@ impl eframe::App for OverlayApp {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.fit_window(ctx);
         self.fix_overlay_visibility(ctx);
+        self.keep_overlay_on_top();
         for slot in self.hotkeys.take_pressed() {
             match slot {
                 HotkeySlot::Overlay => self.toggle_overlay(),
