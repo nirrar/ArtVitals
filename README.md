@@ -2,106 +2,71 @@
 
 # ArtVitals
 
-**A lightweight in-game hardware and frame-rate overlay for Windows.**
-CPU · GPU · RAM · disk · network · FPS & 1% lows · fans & AIO
+### Know how your game and PC are doing - at a glance.
+
+A lightweight in-game overlay for Windows: FPS and 1% lows, temperatures, load, clocks, power and fans.<br>
+One portable exe. No installer, no injection, no other monitoring app in the background.
 
 [![Release](https://img.shields.io/github/v/release/nirrar/ArtVitals?label=release&color=3b82f6)](https://github.com/nirrar/ArtVitals/releases/latest)
-[![Windows 10/11](https://img.shields.io/badge/Windows-10%20%7C%2011-0ea5e9?logo=windows&logoColor=white)](#requirements)
+[![Windows 10/11](https://img.shields.io/badge/Windows-10%20%7C%2011-0ea5e9?logo=windows&logoColor=white)](#quick-start)
 [![Rust](https://img.shields.io/badge/Rust-2024-f97316?logo=rust&logoColor=white)](https://www.rust-lang.org)
 [![License: MPL-2.0](https://img.shields.io/badge/license-MPL--2.0-22c55e)](LICENSE)
 
-[Download](https://github.com/nirrar/ArtVitals/releases/latest) ·
-[Features](#features) ·
+**[⬇ Download](https://github.com/nirrar/ArtVitals/releases/latest)** ·
+[Quick start](#quick-start) ·
 [Supported hardware](#supported-hardware) ·
-[FAQ](#faq) ·
-[Building](#building-from-source)
+[FAQ](#faq)
 
 <img src="docs/cards.png" alt="ArtVitals cards: CPU, GPU and FPS graphs, GPU temperature gauge, GPU clock, fans, and three compact strips" width="780">
 
 </div>
 
----
+## Why ArtVitals
 
-ArtVitals draws translucent stat cards on top of your game. The overlay **never captures your
-mouse or keyboard** and **never injects into the game process** - it is a plain transparent,
-always-on-top window, so it stays out of your way and out of anti-cheat's way.
-Everything is configured in a separate settings window, outside the game.
+- 🎮 **Knows your game.** Ready layouts for 32 esports titles switch on when the game starts.
+- ✅ **One card, one answer.** *Status* says "All good" or names the problem: heat, stutter, full VRAM, hardware errors.
+- 🖥️ **Drag, drop, done.** Place cards on a preview of your own screen. They line up by themselves, and `Ctrl+Z` undoes any change.
+- 🔧 **Made for tuning.** Setups for GPU / CPU overclocking and undervolting and for RAM testing, with tips on what to watch.
+- 📊 **Session reports.** Record a match and get an interactive HTML report with every frame.
+- 🪶 **Stays out of the way.** Clicks go straight through to the game, and nothing is injected into it.
 
-Sensors are built in - no need to keep MSI Afterburner, HWiNFO or LibreHardwareMonitor running.
-The whole thing is **a single portable exe**, no installer.
+## See it
 
-## Features
-
-| Feature | Details |
+| A layout for your game | A setup for the job |
 |---|---|
-| **Cards** | line graph with history, gauge with rings, bar, big number, a fans card with spinning rotors, a compact one-line strip (any metrics mixed, own font size) and a **Status** card that says "All good" or names the problem |
-| **Frame metrics** | FPS, average FPS, 1% low, 0.1% low and a frame-by-frame frame time graph - DirectX 9-12, Vulkan and OpenGL |
-| **Game layouts** | ready layouts for 32 esports games (CS2, VALORANT, League of Legends, Dota 2, Fortnite, Apex Legends…) that switch on when the game starts; edit any of them or add your own game |
-| **Ready setups** | game performance check, GPU / CPU overclocking and undervolting, RAM overclock testing - each with a tip on what to watch. Pick one from the **Layout** list and edit it freely; your own layout stays untouched |
-| **Sensors** | load, temperatures (incl. GPU hotspot and memory junction), clocks, power draw, GPU and Intel CPU voltage, hardware errors (WHEA), VRAM, RAM, disk read/write and activity, network download/upload, fan speeds, AIO pump and liquid temperature |
-| **Extra metrics** | add readings from the same component to any card: as a line on the graph, a separate mini graph or a plain value |
-| **Look** | color thresholds (smooth fade to yellow and red), per-card accent and background color, opacity, text size boost up to +10 pt |
-| **Settings window** | a preview of your monitor: drop a card at a corner or edge and it joins a self-arranging group; undo/redo, zoom, first-run guide; **use a game screenshot as the background** to place cards around your HUD |
-| **Session recording** | record a gaming session and get an interactive HTML report (FPS, lows, every frame, stutters, temperatures, power) plus CSV files |
-| **Global hotkeys** | show/hide the overlay and the settings window - record them or build them from modifiers |
-| **Start with Windows** | as administrator via Task Scheduler - one switch, no UAC prompt at every logon |
-| **Language** | English and Polish, picked automatically from the Windows display language |
-| **Portable** | config and log live next to the exe (when the folder is writable) - carry it on a USB stick |
+| ![Counter-Strike 2 layout](docs/game-layout.png) | ![GPU overclocking setup](docs/setup.png) |
+| CS2, VALORANT, LoL, Dota 2, Fortnite, Apex Legends and more. Missing yours? Start it and add a layout. | Pick a setup from the list and edit it freely. Your own layout stays untouched. |
 
-<div align="center">
-<img src="docs/settings.png" alt="Settings window with the screen preview" width="880">
-<br><sub>Settings window: a preview of your screen (your wallpaper or a game screenshot can be the background), layouts, new cards and the card list on the right.</sub>
-</div>
-
-### Game layouts
-
-When a supported game starts, ArtVitals switches to that game's layout and returns to the main one when it closes.
-The layouts are small on purpose: a status card, FPS with 1% low and frame time, and GPU / CPU load with temperatures,
-placed to keep the default minimap, kill feed and ammo visible.
-
-- Pick a game under **Card layout** to edit its layout, turn it off or restore the original.
-- Game not on the list? Start it, open the settings window and choose **Add a layout for…**.
-- Placement follows each game's default interface and has not been checked in every game - move the cards if they
-  cover something.
-
-### Compact strips
-
-Any card can become a one-line strip: the main value with optional min/max, extra metrics from any
-component, separators and a mini graph at the end. Font size, accent, background color and opacity
-are set per strip, and **Fit width** sizes it to the content.
-
-<div align="center">
-<img src="docs/strips.png" alt="Three compact strips with custom backgrounds: FPS, CPU temperature, GPU power" width="640">
-<br><br>
-<img src="docs/strip-settings.png" alt="Compact strip options in the card editor" width="660">
-</div>
-
-### Session recording
-
-Press **Ctrl+Shift+F9** in game to start recording and again to stop (or use the tray menu / settings window).
-A `REC` badge shows the elapsed time. ArtVitals then saves a report.
-Every session gets its own folder, `recordings\<game>-<date>_<time>`:
+**Record a session** with `Ctrl+Shift+F9`. The report is a single offline HTML file: average FPS, 1% / 0.1% lows, stutters,
+temperatures, power and clocks. Drag across a chart to zoom in and every number is recalculated. CSV files are saved too.
 
 ![Session report](docs/report.png)
 
-| Hardware charts | Light theme, zoomed to the worst 10 seconds |
+<sub>Screenshots show simulated data. Card placement follows each game's default interface and has not been checked in every
+game - if a card covers something, just move it.</sub>
+
+## Quick start
+
+1. Download the ZIP from [Releases](https://github.com/nirrar/ArtVitals/releases/latest) and extract it anywhere.
+2. Install [PawnIO](https://pawnio.eu) - the driver behind CPU temperature, CPU power and motherboard fans.
+3. Run `art_vitals.exe` **as administrator** - Windows requires it for FPS and CPU sensors. A short guide shows you around.
+4. Set your game to **borderless window**. Exclusive fullscreen hides every overlay window.
+
+| Hotkey | Action |
 |---|---|
-| ![Hardware charts](docs/report-hardware.png) | ![Light theme](docs/report-light.png) |
+| `Ctrl+Shift+H` | show / hide the overlay |
+| `Ctrl+Shift+O` | open the settings window |
+| `Ctrl+Shift+F9` | start / stop recording |
 
-*The screenshots show generated sample data.*
-
-- One HTML file that works offline: average FPS, 1% / 0.1% lows, every frame, stutters, frame time histogram,
-  load, temperatures, power, clocks, memory, disk and network.
-- Drag across a chart to zoom in - all numbers and charts are recalculated for that part of the session.
-- CSV files next to it: metrics, every frame, and a shared `recordings\summary.csv` with one row per session.
-- **General → Recording length** stops the recording after a fixed time, handy for comparing settings.
-
-Playing with DLSS or FSR Frame Generation? Turn on **General → Frame generation**: generated frames arrive in
-long/short pairs, which skews the lows. ArtVitals then evens them out and the report also shows FPS without them.
-
-FPS and frame data need administrator rights, like on the cards.
+All hotkeys can be changed. **General → Startup** starts ArtVitals with Windows, without a UAC prompt each time.
+Interface in English and Polish.
 
 ## Supported hardware
+
+**NVIDIA, AMD and Intel** graphics · **Intel and AMD** processors · motherboard fans · NZXT and Corsair AIO coolers · disks · network
+
+<details>
+<summary><b>Full list of readings and sources</b></summary>
 
 | Component | What is read | Source |
 |---|---|---|
@@ -117,101 +82,68 @@ FPS and frame data need administrator rights, like on the cards.
 | **Disks** | read / write MB/s, activity % - all disks or one selected | PDH (no admin needed) |
 | **Network** | download / upload Mb/s - physical adapters only, all or one selected | IP Helper (no admin needed) |
 
+</details>
+
 > [!NOTE]
-> AMD, Intel Arc, RTX 20/30 and AIO support is ported from mature open-source projects, but not
-> every configuration has been verified on real hardware yet. If something reads wrong,
-> [open an issue](https://github.com/nirrar/ArtVitals/issues) with your `overlay.log` and hardware model.
-
-## Requirements
-
-- **Windows 10 or 11** (64-bit).
-- Games in **borderless window** mode - exclusive fullscreen hides every other window, including the overlay.
-- The [**PawnIO**](https://pawnio.eu) driver - for CPU temperature/power and motherboard fans.
-- **Run as administrator** - needed for PawnIO and frame metrics.
-  Everything else works without it, and missing readings are explained in the **Sensors** window.
-
-## Installation
-
-1. Download `ArtVitals-<version>-portable.zip` from [Releases](https://github.com/nirrar/ArtVitals/releases/latest).
-2. Extract it to any folder (e.g. `D:\Tools\ArtVitals`).
-3. Run `art_vitals.exe` - ideally with **right click → Run as administrator**.
-4. Optional: in **General → Startup** turn on **Start with Windows as administrator** - ArtVitals then
-   starts at logon with full readings and no UAC prompt (it creates an `ArtVitals` task in Task Scheduler).
-
-The settings window opens on first launch. Later, open it with the hotkey (default **Ctrl+Shift+O**)
-or a left click on the tray icon. **Ctrl+Shift+H** shows and hides the overlay.
-
-> [!TIP]
-> To line cards up with your game's HUD: take a screenshot in game (**PrintScreen** or **Win+Shift+S**),
-> then in the settings window pick **Background → Screenshot from clipboard**.
-
-### Where settings are stored
-
-| File | Location |
-|---|---|
-| `config.toml` | next to `art_vitals.exe`; if that folder isn't writable (e.g. Program Files) - `%APPDATA%\ArtVitals` |
-| `overlay.log` | same folder as `config.toml` |
-| session reports and CSV | `recordings` folder next to `config.toml` |
-| preview background | `preview-background.*` next to `config.toml` |
-
-`config.toml` can be edited by hand - the app reloads it as soon as you save.
+> Tested mainly on an Intel CPU with an RTX 40 card. Support for AMD, Intel Arc, RTX 20/30 and AIO coolers is ported from
+> mature open-source projects. Something reads wrong? [Open an issue](https://github.com/nirrar/ArtVitals/issues) with your
+> `overlay.log` and hardware model.
 
 ## FAQ
 
 <details>
 <summary><b>Is it safe with anti-cheat?</b></summary>
 
-ArtVitals doesn't inject code into games, doesn't hook DirectX and doesn't read game memory.
-Frame metrics come from system ETW events (the same way Intel's PresentMon works), and the overlay
-is an ordinary topmost window. CPU and motherboard readings go through the signed PawnIO driver
-(also used by LibreHardwareMonitor and FanControl).
+ArtVitals doesn't inject code, hook DirectX or read game memory. FPS comes from Windows system events (ETW, the same way
+as Intel's PresentMon), and the overlay is an ordinary always-on-top window. CPU and motherboard readings use the signed
+PawnIO driver. No anti-cheat vendor has reviewed or approved it, though.
 </details>
 
 <details>
 <summary><b>I can't see the overlay in game.</b></summary>
 
-Switch the game to **borderless window** mode. In exclusive fullscreen Windows doesn't show any
-window on top of the game.
+Switch the game to **borderless window** mode.
 </details>
 
 <details>
 <summary><b>FPS shows "—".</b></summary>
 
-Frame metrics require running as administrator, and they are measured **in games only** - a program
-whose window fills the whole monitor (fullscreen or borderless window). Browsers, chat apps and other
-programs in regular windows are ignored. The game with the active window is measured - click into it
-if it was in the background a moment ago.
+Run ArtVitals as administrator. FPS is measured only in games - programs that fill the whole monitor. If the game was in
+the background, click into it.
 </details>
 
 <details>
 <summary><b>CPU temperature or motherboard fans are missing.</b></summary>
 
-Install [PawnIO](https://pawnio.eu) and run ArtVitals as administrator. The **Sensors** window
-in the settings shows what is missing and why.
+Install [PawnIO](https://pawnio.eu) and run ArtVitals as administrator. The **Sensors** window shows what is missing and why.
 </details>
 
 <details>
-<summary><b>Which fan in the list is my pump?</b></summary>
+<summary><b>The lows look wrong with DLSS / FSR Frame Generation.</b></summary>
 
-Motherboards report headers as "Fan 1, 2, 3…". The fans card settings show the live speed of each
-one (a pump usually spins at 2000-3000 RPM) - give it your own name, e.g. "AIO pump", and hide
-unused headers.
+Turn on **General → Frame generation**. Generated frames arrive in long/short pairs, and this evens them out.
+</details>
+
+<details>
+<summary><b>Where are my settings and reports?</b></summary>
+
+Next to `art_vitals.exe`: `config.toml`, `overlay.log` and the `recordings` folder. If that folder isn't writable, they are in
+`%APPDATA%\ArtVitals`. To upgrade, replace `art_vitals.exe` and keep `config.toml`.
 </details>
 
 ## Building from source
 
-You need [Rust](https://rustup.rs) (stable, 2024 edition) and Visual Studio Build Tools (MSVC).
+You need [Rust](https://rustup.rs) (stable) and Visual Studio Build Tools (MSVC).
 
 ```powershell
 git clone https://github.com/nirrar/ArtVitals.git
 cd ArtVitals
-cargo build --release           # target\release\art_vitals.exe (no console window)
-cargo build                     # debug build (with a console window)
-cargo test                      # unit tests
-cargo clippy --all-targets      # lint - must pass with no warnings
+cargo build --release    # target\release\art_vitals.exe
+cargo test
 ```
 
-### Architecture
+<details>
+<summary><b>Architecture</b></summary>
 
 | Module | Role |
 |---|---|
@@ -237,24 +169,17 @@ cargo clippy --all-targets      # lint - must pass with no warnings
 | `src/overlay/ui_kit.rs` | settings window controls |
 | `src/overlay/win32.rs` | Windows window fixes (layered window, DWM frame, capture for blur) |
 
-Developer notes (in Polish, also for AI assistants working on the code): [AI_CONTEXT.md](AI_CONTEXT.md).
-Changelog: [CHANGELOG.md](CHANGELOG.md).
+Developer notes (in Polish): [AI_CONTEXT.md](AI_CONTEXT.md).
+</details>
 
-## Roadmap
-
-- [x] Start with Windows (as administrator, via Task Scheduler)
-- [x] More metrics: disks, network
-- [x] Session recording with an HTML report and CSV files
-- [x] Per-game card layouts
-- [x] Version metadata in the exe
-
-Part of the **ArtCraft** family of projects (alongside Artcord), built with the help of AI.
+What changed: [CHANGELOG.md](CHANGELOG.md) (in Polish) or [Releases](https://github.com/nirrar/ArtVitals/releases) (in English).
 
 ## License
 
-ArtVitals is licensed under the [Mozilla Public License 2.0](LICENSE).
+[Mozilla Public License 2.0](LICENSE). Part of the **ArtCraft** family of projects, built with the help of AI.
 
-Third-party assets and code it builds on:
+<details>
+<summary><b>Third-party assets and code</b></summary>
 
 - [Phosphor](https://phosphoricons.com) icons (Bold) - MIT, `assets/Phosphor.LICENSE.txt`
 - `IntelMSR.bin`, `AMDFamily17.bin`, `AMDFamily10.bin`, `AMDFamily0F.bin`, `LpcIO.bin` modules from
@@ -270,3 +195,5 @@ Third-party assets and code it builds on:
 - ETW event identifiers based on [PresentMon](https://github.com/GameTechDev/PresentMon) (MIT)
 - Corsair Commander Core protocol as described in the [liquidctl](https://github.com/liquidctl/liquidctl) documentation
 - [hidapi](https://github.com/ruabmbua/hidapi-rs) crate (MIT, with the C hidapi library under the BSD/HIDAPI license)
+
+</details>
