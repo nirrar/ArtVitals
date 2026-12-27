@@ -2,7 +2,7 @@
 //! (`Config::guide_seen`), i na zyczenie z panelu bocznego.
 //!
 //! Kazdy krok przyciemnia okno poza omawiana czescia i pokazuje karte z opisem. Krok "Gotowe uklady"
-//! od razu ustawia wybrany uklad.
+//! od razu wlacza wybrany uklad.
 
 use eframe::egui::{self, Align2, Color32, CursorIcon, Id, Key, Order, Rect, RichText, Sense, Stroke, StrokeKind, pos2, vec2};
 
@@ -60,8 +60,8 @@ impl Step {
                 "Drag a tile onto the screen or click it to add a card. Clicking a card opens its settings here: what it shows, how it looks and at which values it turns yellow and red.",
             ),
             Step::Setups => tr(
-                "Wybierz, co chcesz teraz sprawdzić. Układ zastąpi obecne karty, a Ctrl+Z je przywróci. Te same układy są zawsze w panelu po prawej, razem z podpowiedzią, na co patrzeć.",
-                "Choose what you want to check now. The setup replaces the current cards, and Ctrl+Z brings them back. The same setups are always in the panel on the right, with a tip on what to watch.",
+                "Wybierz, co chcesz teraz sprawdzić. Każdy układ możesz potem zmienić po swojemu. Twoje karty zostają w „Mój układ”, a przełączasz je w polu „Układ” w panelu po prawej.",
+                "Choose what you want to check now. You can edit any setup later. Your own cards stay in \"My layout\" - switch between them with the \"Layout\" field in the panel on the right.",
             ),
             Step::Games => tr(
                 "Popularne gry e-sportowe, na przykład CS2, VALORANT, LoL i Fortnite, mają gotowe układy, które włączają się same. Karta „Status” mówi jednym słowem, czy wszystko działa, a karty stoją tak, żeby nie zasłaniać minimapy i amunicji. Układ każdej gry zmienisz w polu „Układ”, a automat wyłączysz przełącznikiem pod nim.",
@@ -173,7 +173,7 @@ impl OverlayApp {
             }
         });
         if let Some(preset) = preset {
-            self.apply_preset(ctx, preset);
+            self.choose_setup(ctx, preset);
         }
         match go {
             Some(next) if next >= STEPS.len() => self.finish_guide(),
@@ -182,15 +182,16 @@ impl OverlayApp {
         }
     }
 
-    fn setup_buttons(&self, ui: &mut egui::Ui, pal: &Palette) -> Option<LayoutPreset> {
+    fn setup_buttons(&self, ui: &mut egui::Ui, pal: &Palette) -> Option<Option<LayoutPreset>> {
         let mut clicked = None;
         ui_kit::group(ui, pal, None, None, |ui| {
-            for (i, preset) in LayoutPreset::EVERYDAY.into_iter().chain(LayoutPreset::TUNING).enumerate() {
+            for (i, preset) in std::iter::once(None).chain(LayoutPreset::all().map(Some)).enumerate() {
                 if i > 0 {
                     ui_kit::divider(ui, pal);
                 }
-                let chosen = self.settings.preset == Some(preset);
-                let text = if chosen { format!("{}  {}", crate::icons::CHECK, preset.label()) } else { preset.label().to_owned() };
+                let chosen = self.config.active_game() == preset.map(LayoutPreset::key);
+                let label = preset.map_or(tr("Mój układ", "My layout"), LayoutPreset::label);
+                let text = if chosen { format!("{}  {label}", crate::icons::CHECK) } else { label.to_owned() };
                 if ui_kit::action_row(ui, pal, &text, if chosen { pal.accent } else { pal.label }).clicked() {
                     clicked = Some(preset);
                 }

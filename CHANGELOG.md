@@ -8,6 +8,16 @@ Wersjonowanie semantyczne (`MAJOR.MINOR.PATCH`), numer w `Cargo.toml`:
 Wersja jest widoczna w oknie konfiguracji (przy tytule), w podpowiedzi ikony w zasobniku
 i w pierwszej linii `overlay.log` (obok exe w wersji portable albo w `%APPDATA%\ArtVitals`).
 
+## [0.11.1] - 2026-12-27
+### Zmienione
+- Gotowe układy są na liście rozwijanej „Układ”, razem z układami gier. Wybrany zostaje po restarcie programu.
+  Układy do testów (wydajność, podkręcanie, undervolting, RAM) działają też w grach, które mają własny układ.
+- Gotowy układ można dowolnie zmieniać. Zmiany zapisują się tylko w nim, a jednym przyciskiem wraca się do oryginału.
+- Nowe pole w `config.toml`: `setup`.
+### Poprawione
+- Wybranie gotowego układu nadpisywało własne karty, a po restarcie nie dało się ich odzyskać. Teraz zostają
+  w „Mój układ” i wraca się do nich z listy albo przyciskiem „Wróć do mojego układu”.
+
 ## [0.11.0] - 2026-12-27
 ### Dodane
 - **Układy kart dla gier.** 32 gry e-sportowe (m.in. CS2, VALORANT, League of Legends, Dota 2, Fortnite, Apex Legends,

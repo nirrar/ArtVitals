@@ -42,6 +42,8 @@ więc piksele przeliczać tylko przez `Geometry`. Przeciąganie prowadzi globaln
 Układy gier (`games.rs`, `Config::show_layout`): `Config::widgets`/`groups` to zawsze układ POKAZYWANY; układ główny czeka
 wtedy w `Config::active` (poza plikiem), a `to_toml` przed zapisem wraca do głównego. Nietknięty szablon nie trafia do pliku
 (`mark_pristine`), więc poprawki szablonów dochodzą do użytkowników. Przełącza `app.rs::follow_running_game`.
+Gotowe układy (`LayoutPreset`, klucz `setup:*`) korzystają z tego samego mechanizmu i też są zapisywane w `Config::games`;
+wybrany trzyma `Config::setup`, a pierwszeństwo przed grą rozstrzyga `Config::wanted_layout`.
 Karta "Status" (`health.rs`): `Metric::Status` pasuje tylko do `WidgetKind::Status`, nie może być metryką dodatkową.
 Cofanie (`overlay/history.rs`) porównuje układ po zakończonym ruchu - kontrolki niczego nie zgłaszają. Zmiana układu
 zeruje historię.

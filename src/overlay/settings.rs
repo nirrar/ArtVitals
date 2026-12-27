@@ -72,8 +72,6 @@ pub struct SettingsState {
     pub(super) history: History,
     /// Biezacy krok przewodnika (`guide`).
     pub(super) guide: Option<usize>,
-    /// Ostatnio ustawiony gotowy uklad - panel pokazuje do niego podpowiedz.
-    pub(super) preset: Option<LayoutPreset>,
     /// Uklad wybrany recznie do edycji (`Some(None)` = glowny); `None` = wedlug uruchomionej gry.
     pub(super) layout_pick: Option<Option<String>>,
     /// Polozenie monitora i panelu z ostatniej klatki - do podswietlenia w przewodniku.
@@ -112,7 +110,6 @@ impl Default for SettingsState {
             guides: Vec::new(),
             history: History::default(),
             guide: None,
-            preset: None,
             layout_pick: None,
             monitor_rect: None,
             sidebar_rect: None,
@@ -273,14 +270,13 @@ impl OverlayApp {
         }
     }
 
-    pub(super) fn apply_preset(&mut self, ctx: &egui::Context, preset: LayoutPreset) {
-        self.settings.history.observe(&self.config);
-        (self.config.widgets, self.config.groups) = preset.build();
-        self.fit_all_strips(ctx);
-        self.settings.deselect();
-        self.settings.preset = Some(preset);
+    /// Wybiera gotowy uklad (`None` = wlasny uklad uzytkownika). Karty kazdego ukladu sa osobne.
+    pub(super) fn choose_setup(&mut self, ctx: &egui::Context, setup: Option<LayoutPreset>) {
+        let key = setup.map(LayoutPreset::key);
+        self.config.setup = key.unwrap_or_default().to_owned();
+        self.show_layout(ctx, key);
+        self.settings.layout_pick = Some(key.map(str::to_owned));
         self.mark_dirty();
-        self.status = Some((format!("{} „{}”  ·  {}", tr("Układ", "Setup"), preset.label(), tr("Ctrl+Z przywraca poprzedni", "Ctrl+Z restores the previous one")), false));
     }
 
     // ---------------------------------------------------------------- klawiatura

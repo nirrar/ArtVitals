@@ -37,7 +37,7 @@ The whole thing is **a single portable exe**, no installer.
 | **Cards** | line graph with history, gauge with rings, bar, big number, a fans card with spinning rotors, a compact one-line strip (any metrics mixed, own font size) and a **Status** card that says "All good" or names the problem |
 | **Frame metrics** | FPS, average FPS, 1% low, 0.1% low and a frame-by-frame frame time graph - DirectX 9-12, Vulkan and OpenGL |
 | **Game layouts** | ready layouts for 32 esports games (CS2, VALORANT, League of Legends, Dota 2, Fortnite, Apex Legends…) that switch on when the game starts; edit any of them or add your own game |
-| **Ready setups** | game performance check, GPU / CPU overclocking and undervolting, RAM overclock testing - each with a tip on what to watch |
+| **Ready setups** | game performance check, GPU / CPU overclocking and undervolting, RAM overclock testing - each with a tip on what to watch. Pick one from the **Layout** list and edit it freely; your own layout stays untouched |
 | **Sensors** | load, temperatures (incl. GPU hotspot and memory junction), clocks, power draw, GPU and Intel CPU voltage, hardware errors (WHEA), VRAM, RAM, disk read/write and activity, network download/upload, fan speeds, AIO pump and liquid temperature |
 | **Extra metrics** | add readings from the same component to any card: as a line on the graph, a separate mini graph or a plain value |
 | **Look** | color thresholds (smooth fade to yellow and red), per-card accent and background color, opacity, text size boost up to +10 pt |

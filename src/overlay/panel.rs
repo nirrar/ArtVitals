@@ -1,7 +1,7 @@
 //! Panel boczny okna konfiguracji.
 //!
-//! Bez zaznaczenia: wybor ukladu (glowny albo gry), dodawanie kart, lista kart wedlug miejsca na ekranie,
-//! gotowe uklady, nagrywanie i ustawienia. Z zaznaczona karta - jej ustawienia (`settings::widget_sheet`),
+//! Bez zaznaczenia: wybor ukladu (wlasny, gotowy albo gry), dodawanie kart, lista kart wedlug miejsca na ekranie,
+//! nagrywanie i ustawienia. Z zaznaczona karta - jej ustawienia (`settings::widget_sheet`),
 //! z zaznaczona grupa - sposob ukladania jej kart.
 
 use eframe::egui::{self, Align2, Color32, CornerRadius, CursorIcon, FontId, Rect, RichText, Sense, Vec2, pos2, vec2};
@@ -78,7 +78,6 @@ impl OverlayApp {
         self.layout_group(ui, pal);
         self.quick_cards(ui, pal, actions);
         self.card_list(ui, pal);
-        self.preset_groups(ui, pal);
 
         let footer = format!(
             "{}  ·  {}",
@@ -100,25 +99,35 @@ impl OverlayApp {
         self.settings_group(ui, pal);
     }
 
-    /// Wybor ukladu: glowny albo gry, oraz automatyczne przelaczanie.
+    /// Wybor ukladu: wlasny, gotowy albo gry. Karty kazdego sa osobne, wiec zawsze mozna wrocic do wlasnych.
     fn layout_group(&mut self, ui: &mut egui::Ui, pal: &Palette) {
         let ctx = ui.ctx().clone();
         let active = self.config.active_game().map(str::to_owned);
-        let main_label = tr("Główny", "Main");
+        let setup = active.as_deref().and_then(LayoutPreset::by_key);
+        let mine = tr("Mój układ", "My layout");
         // Dzialajaca gra spoza listy - mozna jej dodac wlasny uklad.
         let new_game = self.running_game.as_ref().map(|(_, exe)| exe.clone()).filter(|exe| self.config.game_for_exe(exe).is_none());
-        let own: Vec<String> =
-            self.config.games.iter().map(|g| g.game.clone()).filter(|g| games::by_key(g).is_none()).collect();
-        let footer = match &active {
-            Some(game) => format!(
+        let known = |key: &str| games::by_key(key).is_some() || LayoutPreset::by_key(key).is_some();
+        let own: Vec<String> = self.config.games.iter().map(|g| g.game.clone()).filter(|g| !known(g)).collect();
+        let footer = match (&active, setup) {
+            (_, Some(setup)) => format!(
+                "{} {}",
+                tr("Przesuwaj, dodawaj i zmieniaj karty jak zwykle - zmiany zapiszą się tylko w tym układzie.", "Move, add and edit cards as usual - changes are saved in this setup only."),
+                if setup.overrides_games() {
+                    tr("Działa też w grach, dopóki nie wrócisz do swojego układu.", "It also stays on in games until you go back to your layout.")
+                } else {
+                    tr("W grach z własnym układem włączy się układ gry.", "Games with their own layout still switch to it.")
+                },
+            ),
+            (Some(game), None) => format!(
                 "{} {}. {}",
                 tr("Ten układ włącza się sam w grze", "This layout switches on by itself in"),
                 game_name(game),
                 tr("Miejsce kart dobraliśmy do domyślnego interfejsu gry - przesuń je, jeśli coś zasłaniają.", "Card placement follows the game's default interface - move them if they cover something."),
             ),
-            None => tr(
-                "Główny układ działa na pulpicie i w grach bez własnego układu.",
-                "The main layout is used on the desktop and in games without their own layout.",
+            (None, None) => tr(
+                "Twój układ działa na pulpicie i w grach bez własnego układu.",
+                "Your layout is used on the desktop and in games without their own layout.",
             )
             .to_owned(),
         };
@@ -128,14 +137,24 @@ impl OverlayApp {
         ui_kit::group(ui, pal, Some(tr("Układ kart", "Card layout")), Some(&footer), |ui| {
             ui_kit::row(ui, pal, tr("Układ", "Layout"), |ui| {
                 egui::ComboBox::from_id_salt("layout_pick")
-                    .width(190.0)
-                    .height(420.0)
-                    .selected_text(active.as_deref().map_or(main_label, game_name))
+                    .width(230.0)
+                    .height(480.0)
+                    .selected_text(active.as_deref().map_or(mine, game_name))
                     .show_ui(ui, |ui| {
-                        if ui.selectable_label(active.is_none(), main_label).clicked() {
+                        let heading = |ui: &mut egui::Ui, text: &str| {
+                            ui.add_space(6.0);
+                            ui.label(RichText::new(text).size(12.0).color(pal.secondary));
+                        };
+                        if ui.selectable_label(active.is_none(), mine).clicked() {
                             pick = Some(None);
                         }
-                        ui.separator();
+                        heading(ui, tr("Gotowe układy", "Ready setups"));
+                        for preset in LayoutPreset::all() {
+                            if ui.selectable_label(setup == Some(preset), preset.label()).clicked() {
+                                pick = Some(Some(preset.key().to_owned()));
+                            }
+                        }
+                        heading(ui, tr("Gry", "Games"));
                         for game in games::GAMES.iter().map(|g| g.key).chain(own.iter().map(String::as_str)) {
                             if ui.selectable_label(active.as_deref() == Some(game), game_name(game)).clicked() {
                                 pick = Some(Some(game.to_owned()));
@@ -151,20 +170,33 @@ impl OverlayApp {
                     })
                     .changed();
                 }
-                Some(game) => {
-                    let mut used = !self.config.disabled_games.contains(game);
-                    if ui_kit::row(ui, pal, tr("Używaj w tej grze", "Use in this game"), |ui| ui_kit::toggle(ui, pal, &mut used)).changed() {
-                        self.config.disabled_games.retain(|g| g != game);
-                        if !used {
-                            self.config.disabled_games.push(game.clone());
+                Some(key) => {
+                    if let Some(setup) = setup {
+                        if !setup.hint().is_empty() {
+                            padded(ui, |ui| {
+                                ui.label(RichText::new(setup.hint()).size(13.0).color(pal.secondary));
+                            });
+                            ui_kit::divider(ui, pal);
                         }
-                        changed = true;
+                    } else {
+                        let mut used = !self.config.disabled_games.contains(key);
+                        if ui_kit::row(ui, pal, tr("Używaj w tej grze", "Use in this game"), |ui| ui_kit::toggle(ui, pal, &mut used)).changed() {
+                            self.config.disabled_games.retain(|g| g != key);
+                            if !used {
+                                self.config.disabled_games.push(key.clone());
+                            }
+                            changed = true;
+                        }
+                        ui_kit::divider(ui, pal);
                     }
-                    let template = games::by_key(game).is_some();
+                    if ui_kit::action_row(ui, pal, tr("‹  Wróć do mojego układu", "‹  Back to my layout"), pal.accent).clicked() {
+                        pick = Some(None);
+                    }
+                    let template = self.config.has_template();
                     if !template || self.config.is_customised() {
                         ui_kit::divider(ui, pal);
                         let text = if template {
-                            tr("Przywróć gotowy układ gry", "Restore the ready layout")
+                            tr("Cofnij wszystkie zmiany w tym układzie", "Discard all changes to this layout")
                         } else {
                             tr("Usuń układ tej gry", "Delete this game's layout")
                         };
@@ -180,16 +212,27 @@ impl OverlayApp {
                 }
             }
         });
-        if forget && let Some(game) = self.config.forget_active_game() {
-            self.settings.history = Default::default();
-            // Gra z szablonu wraca od razu do gotowego ukladu, wlasna znika z listy.
-            pick = Some(games::by_key(&game).map(|_| game));
-            changed = true;
+        if forget {
+            let template = self.config.has_template();
+            if let Some(key) = self.config.forget_active_game() {
+                self.settings.history = Default::default();
+                // Uklad z szablonu wraca od razu do wersji z programu, wlasna gra znika z listy.
+                pick = Some(template.then_some(key));
+            }
         }
         if let Some(pick) = pick {
-            self.show_layout(&ctx, pick.as_deref());
-            self.settings.layout_pick = Some(pick);
-            changed = true;
+            match pick.as_deref().map(LayoutPreset::by_key) {
+                Some(None) => {
+                    // Uklad do testow wygrywa z grami - wybor gry go konczy, inaczej wrocilby po zamknieciu okna.
+                    if LayoutPreset::by_key(&self.config.setup).is_some_and(LayoutPreset::overrides_games) {
+                        self.config.setup.clear();
+                    }
+                    self.show_layout(&ctx, pick.as_deref());
+                    self.settings.layout_pick = Some(pick);
+                    changed = true;
+                }
+                setup => self.choose_setup(&ctx, setup.flatten()),
+            }
         }
         if changed {
             self.mark_dirty();
@@ -264,32 +307,6 @@ impl OverlayApp {
             }
             Some(anchor) => self.settings.select_group(anchor),
             None => {}
-        }
-    }
-
-    fn preset_groups(&mut self, ui: &mut egui::Ui, pal: &Palette) {
-        let mut chosen = None;
-        let current = self.settings.preset;
-        let replace = tr("Układ zastępuje obecne karty, Ctrl+Z je przywraca.", "A setup replaces the current cards, Ctrl+Z restores them.");
-        ui_kit::group(ui, pal, Some(tr("Gotowe układy", "Ready setups")), Some(replace), |ui| {
-            for (i, preset) in LayoutPreset::EVERYDAY.into_iter().chain(LayoutPreset::TUNING).enumerate() {
-                if i > 0 {
-                    ui_kit::divider(ui, pal);
-                }
-                let color = if current == Some(preset) { pal.accent } else { pal.label };
-                if ui_kit::action_row(ui, pal, preset.label(), color).clicked() {
-                    chosen = Some(preset);
-                }
-                if current == Some(preset) && !preset.hint().is_empty() {
-                    padded(ui, |ui| {
-                        ui.label(RichText::new(preset.hint()).size(13.0).color(pal.secondary));
-                    });
-                }
-            }
-        });
-        if let Some(preset) = chosen {
-            let ctx = ui.ctx().clone();
-            self.apply_preset(&ctx, preset);
         }
     }
 

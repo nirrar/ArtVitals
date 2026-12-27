@@ -822,7 +822,9 @@ pub struct Config {
     pub game_layouts: bool,
     /// Gry (klucz jak w `GameLayout::game`), ktore maja uzywac glownego ukladu.
     pub disabled_games: Vec<String>,
-    /// Uklady gier zmienione albo dodane przez uzytkownika; reszta pochodzi z szablonow (`games`).
+    /// Wybrany gotowy uklad (`LayoutPreset::key`); pusty = wlasny uklad uzytkownika z `widgets`.
+    pub setup: String,
+    /// Uklady gier i gotowe uklady zmienione albo dodane przez uzytkownika; reszta pochodzi z szablonow.
     pub games: Vec<GameLayout>,
     /// Uklad pokazywany teraz w `widgets` i `groups` (w pliku pod nimi jest zawsze uklad glowny).
     #[serde(skip)]
@@ -855,7 +857,7 @@ impl CardLayout {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct GameLayout {
-    /// Klucz szablonu z `games::GAMES` albo nazwa pliku exe gry.
+    /// Klucz szablonu z `games::GAMES`, `LayoutPreset::key` albo nazwa pliku exe gry.
     pub game: String,
     pub groups: Vec<GroupConfig>,
     pub widgets: Vec<WidgetConfig>,
@@ -871,8 +873,20 @@ pub(crate) struct ActiveLayout {
     pristine: Option<CardLayout>,
 }
 
-/// Nazwa gry do pokazania (dla wlasnych gier: plik bez rozszerzenia).
+/// Karty ukladu, ktory program dostarcza sam: gry albo gotowego.
+fn template(key: &str) -> Option<CardLayout> {
+    if let Some(setup) = LayoutPreset::by_key(key) {
+        let (widgets, groups) = setup.build();
+        return Some(CardLayout { widgets, groups });
+    }
+    crate::games::by_key(key).map(|game| CardLayout { widgets: game.cards(), groups: Vec::new() })
+}
+
+/// Nazwa ukladu do pokazania (dla wlasnych gier: plik bez rozszerzenia).
 pub fn game_name(game: &str) -> &str {
+    if let Some(setup) = LayoutPreset::by_key(game) {
+        return setup.label();
+    }
     crate::games::by_key(game).map_or_else(|| game.strip_suffix(".exe").unwrap_or(game), |g| g.name)
 }
 
@@ -911,6 +925,7 @@ impl Default for Config {
             widgets: default_widgets(),
             game_layouts: true,
             disabled_games: Vec::new(),
+            setup: String::new(),
             games: Vec::new(),
             active: ActiveLayout::default(),
         }
@@ -980,6 +995,34 @@ impl LayoutPreset {
         LayoutPreset::CpuUndervolt,
         LayoutPreset::RamTest,
     ];
+
+    pub fn all() -> impl Iterator<Item = LayoutPreset> {
+        Self::EVERYDAY.into_iter().chain(Self::TUNING)
+    }
+
+    /// Klucz w `config.toml`. Przedrostek odroznia uklad od gry (dwukropek nie moze byc w nazwie pliku exe).
+    pub fn key(self) -> &'static str {
+        match self {
+            LayoutPreset::Minimal => "setup:minimal",
+            LayoutPreset::Column => "setup:column",
+            LayoutPreset::Full => "setup:full",
+            LayoutPreset::GamePerformance => "setup:game_performance",
+            LayoutPreset::GpuOverclock => "setup:gpu_overclock",
+            LayoutPreset::GpuUndervolt => "setup:gpu_undervolt",
+            LayoutPreset::CpuOverclock => "setup:cpu_overclock",
+            LayoutPreset::CpuUndervolt => "setup:cpu_undervolt",
+            LayoutPreset::RamTest => "setup:ram_test",
+        }
+    }
+
+    pub fn by_key(key: &str) -> Option<Self> {
+        Self::all().find(|p| p.key() == key)
+    }
+
+    /// Uklad do testow zostaje takze w grze z wlasnym ukladem - po to sie go wybiera.
+    pub fn overrides_games(self) -> bool {
+        Self::TUNING.contains(&self)
+    }
 
     pub fn label(self) -> &'static str {
         match self {
@@ -1195,6 +1238,9 @@ impl Config {
         self.apply_language();
 
         self.games.retain(|g| !g.game.trim().is_empty());
+        if LayoutPreset::by_key(&self.setup).is_none() {
+            self.setup.clear();
+        }
         for (widgets, groups) in self.all_layouts() {
             sanitize_groups(groups);
             sanitize_widgets(widgets);
@@ -1211,7 +1257,16 @@ impl Config {
             .chain(self.games.iter_mut().map(|g| (&mut g.widgets, &mut g.groups)))
     }
 
-    /// Gra, ktorej uklad jest teraz pokazywany; `None` = uklad glowny.
+    /// Uklad, ktory ma byc widoczny, gdy dziala gra `game` z wlasnym ukladem (`None` = bez takiej gry).
+    pub fn wanted_layout(&self, game: Option<String>) -> Option<String> {
+        let setup = LayoutPreset::by_key(&self.setup);
+        match game {
+            Some(game) if !setup.is_some_and(LayoutPreset::overrides_games) => Some(game),
+            _ => setup.map(|s| s.key().to_owned()),
+        }
+    }
+
+    /// Klucz gry albo gotowego ukladu, ktory jest teraz pokazywany; `None` = uklad glowny.
     pub fn active_game(&self) -> Option<&str> {
         self.active.game.as_deref()
     }
@@ -1244,8 +1299,10 @@ impl Config {
             self.groups = saved.groups.clone();
             return false;
         }
-        self.widgets = crate::games::by_key(game)
-            .map_or_else(|| crate::games::glance_cards(Anchor::TopLeft, (60.0, 30.0)), |template| template.cards());
+        match template(game) {
+            Some(layout) => layout.restore(self),
+            None => self.widgets = crate::games::glance_cards(Anchor::TopLeft, (60.0, 30.0)),
+        }
         true
     }
 
@@ -1263,16 +1320,21 @@ impl Config {
 
     /// Uznaje obecne karty za nietkniety szablon gry. Gra spoza szablonow jest zapisywana zawsze.
     pub fn mark_pristine(&mut self) {
-        let from_template = self.active.game.as_deref().is_some_and(|g| crate::games::by_key(g).is_some());
+        let from_template = self.has_template();
         self.active.pristine = from_template.then(|| CardLayout::of(self));
     }
 
-    /// Czy pokazywany uklad gry rozni sie od szablonu.
+    /// Czy pokazywany uklad rozni sie od szablonu.
     pub fn is_customised(&self) -> bool {
         self.active.game.is_some() && self.active.pristine.as_ref().is_none_or(|p| *p != CardLayout::of(self))
     }
 
-    /// Usuwa zapisany uklad pokazywanej gry i wraca do glownego.
+    /// Czy pokazywany uklad ma wersje z programu, do ktorej mozna wrocic.
+    pub fn has_template(&self) -> bool {
+        self.active.game.as_deref().is_some_and(|key| template(key).is_some())
+    }
+
+    /// Usuwa zapisane zmiany pokazywanego ukladu i wraca do glownego.
     pub fn forget_active_game(&mut self) -> Option<String> {
         let game = self.active.game.clone()?;
         self.show_layout(None);
@@ -1649,7 +1711,7 @@ mod tests {
         assert_eq!((old.widgets[0].anchor, old.widgets[0].pos), (Anchor::Free, [300.0, 40.0]));
         assert!(old.groups.is_empty());
 
-        for preset in LayoutPreset::EVERYDAY.into_iter().chain(LayoutPreset::TUNING) {
+        for preset in LayoutPreset::all() {
             let (widgets, groups) = preset.build();
             let config = Config { widgets, groups, ..Default::default() };
             assert_eq!(Config::from_toml(&config.to_toml().unwrap()).unwrap(), config);
@@ -1686,6 +1748,38 @@ mod tests {
         assert_eq!(config.forget_active_game().as_deref(), Some("cs2"));
         assert_eq!(config.widgets, main);
         assert!(config.games.is_empty());
+    }
+
+    #[test]
+    fn setup_is_edited_separately_and_keeps_main_layout() {
+        let mut config = Config::default();
+        let main = config.widgets.clone();
+        let key = LayoutPreset::GpuOverclock.key();
+        config.setup = key.to_owned();
+        assert!(config.show_layout(Some(key)));
+        config.mark_pristine();
+        config.widgets.truncate(1);
+
+        // Po ponownym uruchomieniu: wlasne karty na miejscu, zmieniony gotowy uklad zapisany osobno.
+        let mut saved = Config::from_toml(&config.to_toml().unwrap()).unwrap();
+        assert_eq!((&saved.widgets, saved.setup.as_str()), (&main, key));
+        assert!(!saved.show_layout(Some(key)));
+        assert_eq!(saved.widgets.len(), 1);
+        saved.show_layout(None);
+        assert_eq!(saved.widgets, main);
+        assert!(Config::from_toml("setup = \"nieznany\"").unwrap().setup.is_empty());
+    }
+
+    #[test]
+    fn test_setups_win_over_game_layouts() {
+        let game = || Some("cs2".to_owned());
+        let with = |setup: Option<LayoutPreset>| Config { setup: setup.map_or("", |s| s.key()).to_owned(), ..Default::default() };
+        assert_eq!(with(None).wanted_layout(None), None);
+        assert_eq!(with(None).wanted_layout(game()), game());
+        let everyday = with(Some(LayoutPreset::Minimal));
+        assert_eq!(everyday.wanted_layout(None).as_deref(), Some("setup:minimal"));
+        assert_eq!(everyday.wanted_layout(game()), game());
+        assert_eq!(with(Some(LayoutPreset::RamTest)).wanted_layout(game()).as_deref(), Some("setup:ram_test"));
     }
 
     #[test]

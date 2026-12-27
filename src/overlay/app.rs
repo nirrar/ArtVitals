@@ -212,7 +212,7 @@ impl OverlayApp {
         self.mark_dirty();
     }
 
-    /// Pokazuje uklad gry albo glowny (`None`); karty z szablonu dopasowuje do tresci.
+    /// Pokazuje uklad gry, gotowy albo glowny (`None`); karty z szablonu dopasowuje do tresci.
     pub(super) fn show_layout(&mut self, ctx: &egui::Context, game: Option<&str>) {
         if self.config.active_game() == game {
             return;
@@ -223,7 +223,6 @@ impl OverlayApp {
         }
         // Cofanie dotyczy jednego ukladu - krok z innego podmienilby wszystkie karty.
         self.settings.history = Default::default();
-        self.settings.preset = None;
         self.settings.deselect();
         log::info!("Uklad kart: {}", game.unwrap_or("glowny"));
     }
@@ -266,7 +265,7 @@ impl OverlayApp {
             let (_, exe) = self.running_game.as_ref().filter(|_| self.config.game_layouts)?;
             self.config.game_for_exe(exe).filter(|game| !self.config.disabled_games.contains(game))
         };
-        let wanted = self.settings.layout_pick.clone().unwrap_or_else(detected);
+        let wanted = self.settings.layout_pick.clone().unwrap_or_else(|| self.config.wanted_layout(detected()));
         self.show_layout(ctx, wanted.as_deref());
     }
 
