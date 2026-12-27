@@ -6,7 +6,7 @@
 //! 1. zrzuca overlay przez `request_screenshot` - surowe RGBA z kanalem alfa (`overlay.rgba`),
 //!    wiec karty mozna potem nalozyc na dowolne tlo,
 //! 2. wyciaga okno konfiguracji na wierzch i kopiuje je z ekranu (`settings.rgba`),
-//! 3. otwiera okno edycji pierwszego paska kompaktowego, przewija do jego sekcji (`strip-settings.rgba`),
+//! 3. zaznacza pierwszy pasek kompaktowy i przewija panel do jego sekcji (`strip-settings.rgba`),
 //! 4. konczy dzialanie.
 //!
 //! Format `.rgba`: naglowek `szerokosc` i `wysokosc` (u32 little endian), potem piksele RGBA
@@ -92,7 +92,7 @@ impl OverlayApp {
                 capture_settings(&dir, "settings");
                 shots.step = 4;
                 if let Some(id) = self.config.widgets.iter().find(|w| w.kind == WidgetKind::Strip).map(|w| w.id) {
-                    self.settings.open_widget_sheet(id);
+                    self.settings.select_card(id);
                     self.settings.scroll_to_strip_section = true;
                 }
             }

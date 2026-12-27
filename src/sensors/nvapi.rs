@@ -7,6 +7,7 @@
 //!   bitow, temperatury sa w 1/256 C, a indeksy zaleza od generacji karty (`ThermalLayout`),
 //! - `NvAPI_GPU_ClientFanCoolersGetStatus` (0x35AED5E8) - obroty wentylatorow (RTX 20 i nowsze),
 //!   z rezerwa `NvAPI_GPU_GetTachReading` (0x5F608315) dla starszych kart,
+//! - `NvAPI_GPU_ClientVoltRailsGetStatus` (0x465F9BCF) - napiecie rdzenia,
 //! - `NvAPI_GPU_GetBusId` (0x1BE0B8E5) - dopasowanie uchwytu NVAPI do karty wybranej w NVML.
 //!
 //! Zaleznosci: crate `windows` (LoadLibraryW/GetProcAddress), `nvml-wrapper` (tylko typ architektury).
@@ -27,6 +28,7 @@ const ID_GET_THERMAL_SENSORS: u32 = 0x65FE_3AAD;
 const ID_GET_BUS_ID: u32 = 0x1BE0_B8E5;
 const ID_FAN_COOLERS_GET_STATUS: u32 = 0x35AE_D5E8;
 const ID_GET_TACH_READING: u32 = 0x5F60_8315;
+const ID_VOLT_RAILS_GET_STATUS: u32 = 0x465F_9BCF;
 const MAX_PHYSICAL_GPUS: usize = 64;
 const MAX_FAN_COOLERS_STATUS_ITEMS: usize = 32;
 const NVAPI_OK: i32 = 0;
@@ -60,12 +62,23 @@ struct NvFanCoolersStatus {
     items: [NvFanCoolersStatusItem; MAX_FAN_COOLERS_STATUS_ITEMS],
 }
 
+/// `NvGpuClientVoltRailsStatus` z LHM: 0x4C bajtow, napiecie (uV) jako dwie polowki od 0x28.
+#[repr(C)]
+struct NvVoltRailsStatus {
+    version: u32,
+    reserved: [u32; 9],
+    core_uv_low: u32,
+    core_uv_high: u32,
+    reserved_end: [u32; 7],
+}
+
 type QueryInterfaceFn = unsafe extern "C" fn(u32) -> *mut c_void;
 type InitializeFn = unsafe extern "C" fn() -> i32;
 type EnumPhysicalGpusFn = unsafe extern "C" fn(*mut *mut c_void, *mut i32) -> i32;
 type GetThermalSensorsFn = unsafe extern "C" fn(*mut c_void, *mut NvThermalSensors) -> i32;
 type GetBusIdFn = unsafe extern "C" fn(*mut c_void, *mut u32) -> i32;
 type FanCoolersGetStatusFn = unsafe extern "C" fn(*mut c_void, *mut NvFanCoolersStatus) -> i32;
+type VoltRailsGetStatusFn = unsafe extern "C" fn(*mut c_void, *mut NvVoltRailsStatus) -> i32;
 type GetTachReadingFn = unsafe extern "C" fn(*mut c_void, *mut i32) -> i32;
 
 /// MAKE_NVAPI_VERSION: rozmiar struktury | (wersja << 16).
@@ -125,6 +138,7 @@ pub struct NvApiGpu {
     get_thermal_sensors: Option<GetThermalSensorsFn>,
     fan_coolers_get_status: Option<FanCoolersGetStatusFn>,
     get_tach_reading: Option<GetTachReadingFn>,
+    volt_rails_get_status: Option<VoltRailsGetStatusFn>,
     gpu: *mut c_void,
     /// 0 = karta nie udostepnia sensorow termicznych NVAPI.
     mask: u32,
@@ -161,6 +175,8 @@ impl NvApiGpu {
                 .map(|p| std::mem::transmute::<*mut c_void, FanCoolersGetStatusFn>(p));
             let get_tach_reading =
                 resolve(ID_GET_TACH_READING).map(|p| std::mem::transmute::<*mut c_void, GetTachReadingFn>(p));
+            let volt_rails_get_status = resolve(ID_VOLT_RAILS_GET_STATUS)
+                .map(|p| std::mem::transmute::<*mut c_void, VoltRailsGetStatusFn>(p));
 
             if initialize() != NVAPI_OK {
                 return Err(format!("NvAPI_Initialize {}", tr("nieudane", "failed")));
@@ -190,6 +206,7 @@ impl NvApiGpu {
                 get_thermal_sensors,
                 fan_coolers_get_status,
                 get_tach_reading,
+                volt_rails_get_status,
                 gpu,
                 mask: 0,
                 layout,
@@ -237,6 +254,18 @@ impl NvApiGpu {
         (self.layout.hotspot_index().and_then(value), value(self.layout.memory_index()))
     }
 
+    /// Napiecie rdzenia (mV); 0 = karta go nie podaje.
+    pub fn read_voltage_mv(&self) -> Option<f32> {
+        let get_status = self.volt_rails_get_status?;
+        let mut status: NvVoltRailsStatus = unsafe { std::mem::zeroed() };
+        status.version = nvapi_version::<NvVoltRailsStatus>(1);
+        if unsafe { get_status(self.gpu, &mut status) } != NVAPI_OK {
+            return None;
+        }
+        let microvolts = (u64::from(status.core_uv_high) << 32) | u64::from(status.core_uv_low);
+        (microvolts > 0).then(|| (microvolts as f64 / 1000.0) as f32)
+    }
+
     /// Obroty pierwszego wentylatora: ClientFanCoolersGetStatus, a gdy niedostepne - GetTachReading
     /// (kolejnosc jak w LHM). 0 RPM jest poprawnym odczytem (tryb pasywny).
     pub fn read_fan_rpm(&self) -> Option<f32> {
@@ -273,6 +302,12 @@ mod tests {
         assert_eq!(size_of::<NvFanCoolersStatusItem>(), 52);
         assert_eq!(size_of::<NvFanCoolersStatus>(), 1704);
         assert_eq!(std::mem::offset_of!(NvFanCoolersStatus, items), 40);
+    }
+
+    #[test]
+    fn volt_rails_struct_has_layout_expected_by_nvapi() {
+        assert_eq!(size_of::<NvVoltRailsStatus>(), 0x4C);
+        assert_eq!(std::mem::offset_of!(NvVoltRailsStatus, core_uv_low), 0x28);
     }
 
     #[test]

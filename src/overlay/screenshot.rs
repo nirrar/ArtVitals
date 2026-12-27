@@ -23,7 +23,9 @@ use windows::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
 use windows::Win32::System::Ole::CF_DIB;
 use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
 use windows::Win32::UI::Shell::{FileOpenDialog, IFileOpenDialog, SIGDN_FILESYSPATH};
-use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetForegroundWindow, SPI_GETDESKWALLPAPER, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SystemParametersInfoW,
+};
 use windows::core::{HSTRING, w};
 
 use crate::i18n::{Lang, current, tr};
@@ -32,6 +34,8 @@ use crate::i18n::{Lang, current, tr};
 const BACKGROUND_STEM: &str = "preview-background";
 /// Wiekszy obraz nie zmiesci sie w teksturze GPU (limit egui/OpenGL) - taki zrzut odrzucamy.
 const MAX_IMAGE_SIDE: usize = 8192;
+/// Tapeta jest tylko tlem malego podgladu - wieksza niepotrzebnie zajmowalaby pamiec karty.
+const WALLPAPER_WIDTH: usize = 1920;
 
 /// COM w watku UI - winit zwykle juz go zainicjalizowal (wtedy wynik jest ignorowany).
 fn ensure_com() {
@@ -91,6 +95,33 @@ pub fn load_image(path: &Path) -> Result<ColorImage, String> {
         converter.CopyPixels(std::ptr::null(), stride, &mut pixels).map_err(fail)?;
         Ok(ColorImage::from_rgba_unmultiplied([width as usize, height as usize], &pixels))
     }
+}
+
+/// Biezaca tapeta pulpitu, zmniejszona do `WALLPAPER_WIDTH`; `None`, gdy pulpit ma sam kolor.
+pub fn wallpaper() -> Option<ColorImage> {
+    let mut buffer = [0u16; 260];
+    unsafe {
+        SystemParametersInfoW(
+            SPI_GETDESKWALLPAPER,
+            buffer.len() as u32,
+            Some(buffer.as_mut_ptr().cast()),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        )
+        .ok()?;
+    }
+    let length = buffer.iter().position(|c| *c == 0).unwrap_or(buffer.len());
+    if length == 0 {
+        return None;
+    }
+    let path = PathBuf::from(String::from_utf16_lossy(&buffer[..length]));
+    let image = load_image(&path).map_err(|err| log::warn!("Tapeta: {err}")).ok()?;
+    let step = image.size[0].div_ceil(WALLPAPER_WIDTH);
+    if step <= 1 {
+        return Some(image);
+    }
+    let [width, height] = image.size.map(|side| side / step);
+    let pixels = (0..width * height).map(|i| image.pixels[(i / width * image.size[0] + i % width) * step]).collect();
+    Some(ColorImage::new([width, height], pixels))
 }
 
 fn check_size(width: usize, height: usize) -> Result<(), String> {

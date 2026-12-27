@@ -44,6 +44,7 @@ const PMLOG_TEMPERATURE_MEM: u16 = 9;
 const PMLOG_FAN_RPM: u16 = 14;
 const PMLOG_FAN_PERCENTAGE: u16 = 15;
 const PMLOG_INFO_ACTIVITY_GFX: u16 = 19;
+const PMLOG_GFX_VOLTAGE: u16 = 21;
 const PMLOG_ASIC_POWER: u16 = 23;
 const PMLOG_TEMPERATURE_HOTSPOT: u16 = 27;
 const PMLOG_TEMPERATURE_GFX: u16 = 28;
@@ -732,6 +733,8 @@ impl AmdGpu {
             get(PMLOG_ASIC_POWER).or_else(|| get(PMLOG_BOARD_POWER))
         };
         r.power_w = power.or(r.power_w);
+        // Sterownik podaje mV.
+        r.voltage_mv = get(PMLOG_GFX_VOLTAGE).filter(|&v| v > 0.0).or(r.voltage_mv);
     }
 
     pub fn read(&self) -> GpuReading {

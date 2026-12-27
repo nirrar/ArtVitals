@@ -34,12 +34,14 @@ The whole thing is **a single portable exe**, no installer.
 
 | Feature | Details |
 |---|---|
-| **Cards** | line graph with history, gauge with rings, bar, big number, a fans card with spinning rotors, and a compact one-line strip (any metrics mixed, own font size) |
+| **Cards** | line graph with history, gauge with rings, bar, big number, a fans card with spinning rotors, a compact one-line strip (any metrics mixed, own font size) and a **Status** card that says "All good" or names the problem |
 | **Frame metrics** | FPS, average FPS, 1% low, 0.1% low and a frame-by-frame frame time graph - DirectX 9-12, Vulkan and OpenGL |
-| **Sensors** | load, temperatures (incl. GPU hotspot and memory junction), clocks, power draw, VRAM, RAM, disk read/write and activity, network download/upload, fan speeds, AIO pump and liquid temperature |
+| **Game layouts** | ready layouts for 32 esports games (CS2, VALORANT, League of Legends, Dota 2, Fortnite, Apex Legends…) that switch on when the game starts; edit any of them or add your own game |
+| **Ready setups** | game performance check, GPU / CPU overclocking and undervolting, RAM overclock testing - each with a tip on what to watch |
+| **Sensors** | load, temperatures (incl. GPU hotspot and memory junction), clocks, power draw, GPU and Intel CPU voltage, hardware errors (WHEA), VRAM, RAM, disk read/write and activity, network download/upload, fan speeds, AIO pump and liquid temperature |
 | **Extra metrics** | add readings from the same component to any card: as a line on the graph, a separate mini graph or a plain value |
 | **Look** | color thresholds (smooth fade to yellow and red), per-card accent and background color, opacity, text size boost up to +10 pt |
-| **Settings window** | full-screen preview with zoom, grid and edge snapping; **use a game screenshot as the background** to place cards around your HUD |
+| **Settings window** | a preview of your monitor: drop a card at a corner or edge and it joins a self-arranging group; undo/redo, zoom, first-run guide; **use a game screenshot as the background** to place cards around your HUD |
 | **Session recording** | record a gaming session and get an interactive HTML report (FPS, lows, every frame, stutters, temperatures, power) plus CSV files |
 | **Global hotkeys** | show/hide the overlay and the settings window - record them or build them from modifiers |
 | **Start with Windows** | as administrator via Task Scheduler - one switch, no UAC prompt at every logon |
@@ -48,8 +50,19 @@ The whole thing is **a single portable exe**, no installer.
 
 <div align="center">
 <img src="docs/settings.png" alt="Settings window with the screen preview" width="880">
-<br><sub>Settings window: full-screen preview of your layout (any image - e.g. a game screenshot - can be the background), card list on the right.</sub>
+<br><sub>Settings window: a preview of your screen (your wallpaper or a game screenshot can be the background), layouts, new cards and the card list on the right.</sub>
 </div>
+
+### Game layouts
+
+When a supported game starts, ArtVitals switches to that game's layout and returns to the main one when it closes.
+The layouts are small on purpose: a status card, FPS with 1% low and frame time, and GPU / CPU load with temperatures,
+placed to keep the default minimap, kill feed and ammo visible.
+
+- Pick a game under **Card layout** to edit its layout, turn it off or restore the original.
+- Game not on the list? Start it, open the settings window and choose **Add a layout for…**.
+- Placement follows each game's default interface and has not been checked in every game - move the cards if they
+  cover something.
 
 ### Compact strips
 
@@ -92,14 +105,15 @@ FPS and frame data need administrator rights, like on the cards.
 
 | Component | What is read | Source |
 |---|---|---|
-| **NVIDIA GPU** (GTX 10, RTX 20/30/40/50) | load, temperature, hotspot, memory temp (GDDR6X/GDDR7), clocks, power, fan % and RPM, VRAM | NVML + NVAPI from the driver |
-| **AMD Radeon GPU** | load, temperature, hotspot, memory temp, clocks, power, fan % and RPM, VRAM | ADL from the driver |
-| **Intel GPU** (Arc, integrated) | load, temperature, clocks, power, fan, VRAM (Arc) | IGCL from the driver |
-| **Intel CPU** | load, clock, package temperature, package power | PDH + PawnIO |
+| **NVIDIA GPU** (GTX 10, RTX 20/30/40/50) | load, temperature, hotspot, memory temp (GDDR6X/GDDR7), clocks, power, voltage, fan % and RPM, VRAM | NVML + NVAPI from the driver |
+| **AMD Radeon GPU** | load, temperature, hotspot, memory temp, clocks, power, voltage, fan % and RPM, VRAM | ADL from the driver |
+| **Intel GPU** (Arc, integrated) | load, temperature, clocks, power, voltage, fan, VRAM (Arc) | IGCL from the driver |
+| **Intel CPU** | load, clock, package temperature, package power, requested core voltage (VID) | PDH + PawnIO |
 | **AMD CPU** (Ryzen, Threadripper; older FX/Phenom/APU - temperature only) | load, clock, Tctl/Tdie temperature, package power | PDH + PawnIO |
 | **Motherboard fans** (Nuvoton NCT67xx/NCT668x, ITE IT86xx/IT87xx) | speed of every header, including an AIO pump plugged into the board | Super I/O via PawnIO |
 | **USB AIO coolers** (NZXT Kraken X/Z/2023/Elite, Corsair Commander Core/ST) | pump, fans, liquid temperature | USB HID |
 | **Game** | FPS, average FPS, 1% / 0.1% lows, frame time | ETW (like PresentMon) |
+| **Hardware errors** | WHEA errors since ArtVitals started (CPU, RAM, PCIe) | Windows event log (no admin needed) |
 | **Disks** | read / write MB/s, activity % - all disks or one selected | PDH (no admin needed) |
 | **Network** | download / upload Mb/s - physical adapters only, all or one selected | IP Helper (no admin needed) |
 
@@ -129,7 +143,7 @@ or a left click on the tray icon. **Ctrl+Shift+H** shows and hides the overlay.
 
 > [!TIP]
 > To line cards up with your game's HUD: take a screenshot in game (**PrintScreen** or **Win+Shift+S**),
-> then in the settings window pick **Background: game screenshot → Paste from clipboard**.
+> then in the settings window pick **Background → Screenshot from clipboard**.
 
 ### Where settings are stored
 
@@ -204,6 +218,8 @@ cargo clippy --all-targets      # lint - must pass with no warnings
 | `src/main.rs` | startup: single instance lock, logger, overlay window (eframe, glow renderer) |
 | `src/autostart.rs` | start with Windows as administrator (Task Scheduler task, UAC helper process) |
 | `src/config.rs` | `config.toml` model, validation, migrations, portable config folder |
+| `src/games.rs` | game layout templates (exe names, placement, cards) |
+| `src/health.rs` | "is everything fine" rules for the Status card |
 | `src/i18n.rs` | Polish/English strings (`tr`), Windows language detection |
 | `src/metrics.rs` | metric catalog (names, units, ranges, thresholds, component) |
 | `src/recording/` | session recording, CSV files, HTML report (`report.html` is the template) |
@@ -212,7 +228,11 @@ cargo clippy --all-targets      # lint - must pass with no warnings
 | `src/sensors/` | sensor thread: PDH, PawnIO (Intel/AMD CPU), NVML + NVAPI / ADL / IGCL (GPU), ETW (FPS), RAM, disks (PDH), network (IP Helper) |
 | `src/sensors/fans/` | motherboard fans (Super I/O) and AIO coolers (USB HID) |
 | `src/overlay/app.rs` | app: overlay, saving, hotkeys, tray |
-| `src/overlay/settings.rs` | settings window (screen preview, side panel, sheets) |
+| `src/overlay/settings.rs` | settings window (card editor, sheets) |
+| `src/overlay/canvas.rs` | screen preview: monitor, dragging, zoom |
+| `src/overlay/panel.rs` | side panel: layouts, card list, group settings, setups |
+| `src/overlay/groups.rs` | card groups at screen edges, compact preview mapping |
+| `src/overlay/history.rs`, `guide.rs` | undo/redo, first-run guide |
 | `src/overlay/screenshot.rs` | game screenshot as the preview background (file, clipboard) |
 | `src/overlay/ui_kit.rs` | settings window controls |
 | `src/overlay/win32.rs` | Windows window fixes (layered window, DWM frame, capture for blur) |
@@ -225,8 +245,8 @@ Changelog: [CHANGELOG.md](CHANGELOG.md).
 - [x] Start with Windows (as administrator, via Task Scheduler)
 - [x] More metrics: disks, network
 - [x] Session recording with an HTML report and CSV files
-- [ ] Per-game card layouts
-- [ ] Version metadata in the exe
+- [x] Per-game card layouts
+- [x] Version metadata in the exe
 
 Part of the **ArtCraft** family of projects (alongside Artcord), built with the help of AI.
 

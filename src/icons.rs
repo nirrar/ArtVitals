@@ -25,6 +25,10 @@ const HARD_DRIVE: char = '\u{e29e}';
 const NETWORK: char = '\u{edde}';
 pub const GEAR: char = '\u{e272}';
 pub const CHECK: char = '\u{e182}';
+pub const WARNING: char = '\u{e4e0}';
+pub const DOTS: char = '\u{eae2}';
+pub const UNDO: char = '\u{e038}';
+pub const REDO: char = '\u{e036}';
 
 /// Rejestruje font z ikonami - wywolywane raz przy starcie aplikacji.
 pub fn install(ctx: &egui::Context) {

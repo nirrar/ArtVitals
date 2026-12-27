@@ -129,8 +129,8 @@ pub fn row<R>(ui: &mut egui::Ui, pal: &Palette, label: &str, add_control: impl F
 /// Kafelek na poczatku wiersza: zaokraglony kwadrat w kolorze akcentu z biala ikona lub znakiem.
 pub enum Leading {
     Icon(Color32, WidgetIcon),
-    /// Kolo zebate (ustawienia) - ikona Phosphor.
-    Gear(Color32),
+    /// Dowolna ikona Phosphor (`icons`).
+    Glyph(Color32, char),
 }
 
 fn paint_leading(painter: &egui::Painter, rect: Rect, leading: &Leading) {
@@ -141,12 +141,12 @@ fn paint_leading(painter: &egui::Painter, rect: Rect, leading: &Leading) {
                 paint_icon(painter, rect.shrink(rect.width() * 0.17), *icon, Color32::WHITE);
             }
         }
-        Leading::Gear(color) => {
+        Leading::Glyph(color, glyph) => {
             painter.rect_filled(rect, CornerRadius::same(7), *color);
             painter.text(
                 rect.center(),
                 Align2::CENTER_CENTER,
-                crate::icons::GEAR,
+                *glyph,
                 FontId::new(rect.height() * 0.62, crate::icons::icon_family()),
                 Color32::WHITE,
             );
@@ -389,8 +389,9 @@ pub fn preview_stage(ui: &mut egui::Ui, height: f32) -> Rect {
     rect
 }
 
-/// Pigulka z przyciskami (np. kontrola powiekszenia). Zwraca indeks kliknietego przycisku.
-pub fn pill_buttons(ui: &mut egui::Ui, pal: &Palette, labels: &[&str]) -> Option<usize> {
+/// Pigulka z przyciskami (np. kontrola powiekszenia). Kazdy przycisk: (napis, czy aktywny).
+/// Zwraca indeks kliknietego przycisku.
+pub fn pill_buttons(ui: &mut egui::Ui, pal: &Palette, labels: &[(&str, bool)]) -> Option<usize> {
     let mut clicked = None;
     Frame::new()
         .fill(pal.group)
@@ -399,12 +400,12 @@ pub fn pill_buttons(ui: &mut egui::Ui, pal: &Palette, labels: &[&str]) -> Option
         .show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
-                for (i, label) in labels.iter().enumerate() {
+                for (i, (label, enabled)) in labels.iter().enumerate() {
                     let button = egui::Button::new(RichText::new(*label).color(pal.label))
                         .fill(Color32::TRANSPARENT)
                         .corner_radius(CornerRadius::same(12))
                         .min_size(vec2(32.0, 26.0));
-                    if ui.add(button).clicked() {
+                    if ui.add_enabled(*enabled, button).clicked() {
                         clicked = Some(i);
                     }
                 }

@@ -481,6 +481,8 @@ impl IntelGpu {
             r.memory_temp_c = as_f32(&t.vram_current_temperature).filter(|&v| v > 0.0);
             r.clock_mhz = as_f32(&t.gpu_current_clock_frequency);
             r.memory_clock_mhz = as_f32(&t.vram_current_clock_frequency).filter(|&v| v > 0.0);
+            // IGCL podaje wolty.
+            r.voltage_mv = as_f32(&t.gpu_voltage).filter(|&v| v > 0.0).map(|v| v * 1000.0);
             // Wentylator z telemetrii - jednostka podana w pozycji (RPM albo %).
             let fan = &t.fan_speed[0];
             match fan.units {

@@ -36,6 +36,16 @@ watku. Klatki pochodza z `FrameSource` (`FpsMonitor` albo tryb demo) i trzymaja 
 `report.html` + JSON; statystyki zakresu liczy JS, wiec definicje lows musza byc takie jak w `summarize`.
 Generator klatek (`frame_generation`, domyslnie wyl.): `fps::even_out_generated`, wspolne dla kart i raportu.
 Dane w raporcie wstawiac tylko przez `textContent`. Test: debug + `ARTVITALS_DEMO=1` + `ARTVITALS_RECORD=<sekundy>`.
+Grupy kart (`overlay/groups.rs`): karta z `anchor` != `Free` ma pozycję wyliczaną co klatkę przez `groups::arrange`,
+a kolejność w grupie = kolejność w `Config::widgets`. Podgląd (`overlay/canvas.rs`) skraca puste miejsce przez `ScreenMap`,
+więc piksele przeliczać tylko przez `Geometry`. Przeciąganie prowadzi globalny stan myszy, nie odpowiedź kontrolki.
+Układy gier (`games.rs`, `Config::show_layout`): `Config::widgets`/`groups` to zawsze układ POKAZYWANY; układ główny czeka
+wtedy w `Config::active` (poza plikiem), a `to_toml` przed zapisem wraca do głównego. Nietknięty szablon nie trafia do pliku
+(`mark_pristine`), więc poprawki szablonów dochodzą do użytkowników. Przełącza `app.rs::follow_running_game`.
+Karta "Status" (`health.rs`): `Metric::Status` pasuje tylko do `WidgetKind::Status`, nie może być metryką dodatkową.
+Cofanie (`overlay/history.rs`) porównuje układ po zakończonym ruchu - kontrolki niczego nie zgłaszają. Zmiana układu
+zeruje historię.
+Wersja w exe: `build.rs` sam zapisuje zasób VERSIONINFO do `.res` (bez `rc.exe` i bez dodatkowego crate'a).
 Konfiguracja: `%APPDATA%\ArtVitals\config.toml` (dawniej `CraftGamingBoard` - migracja w `config.rs`).
 
 ## Konwencje (obowiązkowe)
@@ -71,7 +81,7 @@ Konfiguracja: `%APPDATA%\ArtVitals\config.toml` (dawniej `CraftGamingBoard` - mi
   i to w obu oknach. Wartości kart animuje własny `animated()` w `app.rs` z limitem ~30 FPS - nie wracać
   do `animate_value_with_time` dla rzeczy odświeżanych cyklicznie.
 - **egui::Scene** przeciekał transformacją na overlay i rozmywał tekst - podgląd ekranu ma własny
-  zoom/pan (`settings.rs`: `PreviewView`, `ViewTransform`). Nie wracać do `Scene`.
+  zoom/pan (`canvas.rs`: `PreviewView`, `Geometry`). Nie wracać do `Scene`.
 - **Zrzuty viewportu immediate nie działają** w eframe 0.37 - rozmyte tło okien to zrzut GDI
   (`win32::capture_window`) + rozmycie CPU (`overlay/blur.rs`).
 - Oba okna dzielą jeden `egui::Context` (animacje, id) - id widgetów przez `Id::unique` / `scope_id`.
@@ -96,7 +106,7 @@ Konfiguracja: `%APPDATA%\ArtVitals\config.toml` (dawniej `CraftGamingBoard` - mi
 
 ## Model danych
 
-- `Metric` (`metrics.rs`) - katalog; `Device` (Cpu/Gpu/Game) decyduje, co można łączyć na karcie.
+- `Metric` (`metrics.rs`) - katalog; `Device` (Cpu/Gpu/Game/...) decyduje, co można łączyć na karcie.
   `higher_is_worse()` odwraca progi dla FPS. `ALL` wyznacza indeksy w tablicach `SensorData`.
 - `WidgetConfig` (`config.rs`) - karta: metryka główna, `extra: Vec<ExtraMetric>` (tryb `chart`:
   line/separate/value), typ, ikona, stopka, pozycja/rozmiar w punktach ekranu, progi.
@@ -107,12 +117,13 @@ Konfiguracja: `%APPDATA%\ArtVitals\config.toml` (dawniej `CraftGamingBoard` - mi
 ## Testowanie UI
 
 Brak testów UI w kodzie. Sprawdzanie: uruchomienie buildu debug, zrzuty ekranu i symulowane
-kliknięcia przez WinAPI (PowerShell). Nie zmieniać przy tym trwale konfiguracji użytkownika -
-po teście cofnąć (np. „Anuluj” w oknie karty) albo przywrócić plik.
+kliknięcia. Wygodniej niż WinAPI: tymczasowy `egui::Plugin::input_hook`, który wstrzykuje zdarzenia myszy do viewportu
+okna konfiguracji (`App::raw_input_hook` nie działa dla viewportu immediate); usunąć po teście. Nie zmieniać przy tym trwale konfiguracji użytkownika -
+używać osobnego `ARTVITALS_CONFIG_DIR` z istniejącym `config.toml`, bo pusty katalog kopiuje konfigurację użytkownika.
 
 Zrzuty do README (tylko build debug): `ARTVITALS_DEMO=1` podmienia czujniki na symulowane
 odczyty (`sensors/demo.rs`), a `ARTVITALS_DOC_SHOTS=<katalog>` (`overlay/doc_shots.rs`) sam
-dopasowuje paski, zrzuca overlay z alfą (`overlay.rgba`), okno konfiguracji i okno edycji
+dopasowuje paski, zrzuca overlay z alfą (`overlay.rgba`), okno konfiguracji i panel
 pierwszego paska, po czym kończy program. Zawsze z osobnym `ARTVITALS_CONFIG_DIR`
 i `CGB_ALLOW_MULTI=1`. Konfiguracja do zrzutów musi mieć jawne `icon`, `accent` i progi
 każdej karty - brakujące pola dostają wartości domyślne obciążenia CPU. Pliki `.rgba`

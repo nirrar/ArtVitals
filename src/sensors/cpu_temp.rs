@@ -6,6 +6,8 @@
 //! odleglosc od TjMax z MSR_IA32_PACKAGE_THERM_STATUS (0x1B1, bity 22:16).
 //! Moc: przyrost licznika energii MSR_PKG_ENERGY_STATUS (0x611, 32 bity, zawija sie)
 //! w jednostkach z MSR_RAPL_POWER_UNIT (0x606, bity 12:8 = 1/2^n J) podzielony przez czas.
+//! Napiecie: MSR_IA32_PERF_STATUS (0x198, bity 47:32, 1/8192 V) - jak w LibreHardwareMonitor. To wartosc,
+//! o ktora prosi procesor (VID), a nie pomiar na plycie. Dla AMD brak odczytu.
 //! `EnergyMeter` (ta sama logika licznika) jest wspolny z AMD Zen.
 //! Wymaga: zainstalowanego PawnIO (`%ProgramFiles%\PawnIO\PawnIOLib.dll`)
 //! oraz uprawnien administratora (urzadzenie sterownika jest dostepne tylko dla adminow).
@@ -21,6 +23,7 @@ use super::pawnio::PawnIo;
 const INTEL_MSR_MODULE: &[u8] = include_bytes!("../../assets/IntelMSR.bin");
 
 const MSR_IA32_PACKAGE_THERM_STATUS: u64 = 0x1B1;
+const MSR_IA32_PERF_STATUS: u64 = 0x198;
 const MSR_IA32_TEMPERATURE_TARGET: u64 = 0x1A2;
 const MSR_RAPL_POWER_UNIT: u64 = 0x606;
 const MSR_PKG_ENERGY_STATUS: u64 = 0x611;
@@ -64,6 +67,14 @@ impl CpuTempSensor {
         match &mut self.backend {
             Backend::Intel(sensor) => sensor.read_power(),
             Backend::Amd(sensor) => sensor.read_power(),
+        }
+    }
+
+    /// Napiecie rdzenia zadane przez procesor (mV); tylko Intel.
+    pub fn read_voltage(&mut self) -> Option<f32> {
+        match &mut self.backend {
+            Backend::Intel(sensor) => vid_millivolts(sensor.read_msr(MSR_IA32_PERF_STATUS).ok()?),
+            Backend::Amd(_) => None,
         }
     }
 }
@@ -130,6 +141,12 @@ impl EnergyMeter {
         let (last_counter, last_time) = self.last.replace((counter, now))?;
         average_watts(last_counter, counter, self.unit_j, now.duration_since(last_time).as_secs_f64())
     }
+}
+
+/// Napiecie z IA32_PERF_STATUS; 0 oznacza, ze procesor go nie podaje.
+fn vid_millivolts(status: u64) -> Option<f32> {
+    let raw = (status >> 32) & 0xFFFF;
+    (raw > 0).then(|| raw as f32 / 8192.0 * 1000.0)
 }
 
 fn energy_unit_joules(units: u64) -> f64 {
@@ -227,6 +244,13 @@ mod tests {
         // "AuthenticAMD": EBX="Auth", EDX="enti", ECX="cAMD"
         assert_eq!(vendor_string(0x6874_7541, 0x6974_6E65, 0x444D_4163), "AuthenticAMD");
         assert_eq!(vendor_string(0x756E_6547, 0x4965_6E69, 0x6C65_746E), "GenuineIntel");
+    }
+
+    #[test]
+    fn voltage_from_perf_status() {
+        // 0x2700 / 8192 = 1.21875 V
+        assert_eq!(vid_millivolts(0x0000_2700_0000_3500), Some(1218.75));
+        assert_eq!(vid_millivolts(0x3500), None);
     }
 
     #[test]

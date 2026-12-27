@@ -577,6 +577,8 @@ for (const [name, unit, keys, floor, cap] of [
   [tr("Temperatury", "Temperatures"), "°C", [["cpu_temp", "--blue"], ["gpu_temp", "--orange"], ["gpu_hotspot", "--violet"], ["gpu_mem_temp", "--green"]], 60],
   [tr("Pobór mocy", "Power draw"), "W", [["cpu_power", "--blue"], ["gpu_power", "--orange"]], 50],
   [tr("Zegary", "Clocks"), "MHz", [["cpu_clock", "--blue"], ["gpu_clock", "--orange"]], 1000],
+  [tr("Napięcia", "Voltages"), "mV", [["cpu_voltage", "--blue"], ["gpu_voltage", "--orange"]], 1000],
+  [tr("Błędy sprzętowe (WHEA)", "Hardware errors (WHEA)"), tr("suma", "total"), [["whea_errors", "--violet"]], 1],
   [tr("Pamięć", "Memory"), "%", [["ram_usage", "--violet"], ["vram_usage", "--green"]], 100, 100],
   [tr("Wentylatory", "Fans"), "RPM", [["fan_speed", "--violet"]], 500],
   [tr("Dysk", "Disk"), "MB/s", [["disk_read", "--violet"], ["disk_write", "--yellow"]], 1],

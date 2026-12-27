@@ -74,21 +74,27 @@ pub enum WidgetKind {
     Fans,
     /// Kompaktowy pasek: wszystkie wartosci w jednym wierszu (wyglad w `StripStyle`).
     Strip,
+    /// Ocena jednym rzutem oka: "Wszystko OK" albo najwazniejszy problem (tylko dla `Metric::Status`).
+    Status,
 }
 
 impl WidgetKind {
-    pub const ALL: [WidgetKind; 6] = [
+    pub const ALL: [WidgetKind; 7] = [
         WidgetKind::Graph,
         WidgetKind::Gauge,
         WidgetKind::Bar,
         WidgetKind::Number,
         WidgetKind::Fans,
         WidgetKind::Strip,
+        WidgetKind::Status,
     ];
 
-    /// Czy typ karty pasuje do metryki: wentylatory maja wlasny typ i nie pasuja do innych,
-    /// pasek kompaktowy pasuje do kazdej metryki.
+    /// Czy typ karty pasuje do metryki: wentylatory i status maja wlasne typy, ktore nie pasuja
+    /// do innych, a pasek kompaktowy pasuje do kazdej metryki poza statusem.
     pub fn fits(self, metric: Metric) -> bool {
+        if self == WidgetKind::Status || metric == Metric::Status {
+            return self == WidgetKind::Status && metric == Metric::Status;
+        }
         self == WidgetKind::Strip || (self == WidgetKind::Fans) == (metric == Metric::FanSpeed)
     }
 
@@ -96,6 +102,7 @@ impl WidgetKind {
     pub fn min_size(self) -> [f32; 2] {
         match self {
             WidgetKind::Strip => [60.0, strip_height(STRIP_FONT_RANGE.0)],
+            WidgetKind::Status => [120.0, 32.0],
             _ => MIN_WIDGET_SIZE,
         }
     }
@@ -113,6 +120,7 @@ impl WidgetKind {
             WidgetKind::Number => tr("Liczba", "Number"),
             WidgetKind::Fans => tr("Wentylatory", "Fans"),
             WidgetKind::Strip => tr("Kompaktowy", "Compact"),
+            WidgetKind::Status => tr("Status", "Status"),
         }
     }
 
@@ -137,6 +145,8 @@ impl WidgetKind {
             WidgetKind::Number => (16.0, 116.0, 16.0, 76.0),
             // Naglowek + kilka wierszy wentylatorow (karta dopasowuje wiersze do wysokosci).
             WidgetKind::Fans => (16.0, 184.0, 16.0, 104.0),
+            // Dwa wiersze: ocena i to, co ogranicza FPS.
+            WidgetKind::Status => (16.0, 204.0, 14.0, 30.0),
             WidgetKind::Strip => return [260.0, strip_height(StripStyle::default().font_size)],
         };
         [fw + tw * ts, fh + th * ts]
@@ -332,6 +342,129 @@ impl Default for StripStyle {
     }
 }
 
+/// Miejsce karty na ekranie: grupa przy rogu albo krawedzi, lub `Free` = wlasna pozycja.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Anchor {
+    #[default]
+    Free,
+    TopLeft,
+    Top,
+    TopRight,
+    Left,
+    Right,
+    BottomLeft,
+    Bottom,
+    BottomRight,
+}
+
+impl Anchor {
+    /// Miejsca grup (bez `Free`).
+    pub const EDGES: [Anchor; 8] = [
+        Anchor::TopLeft,
+        Anchor::Top,
+        Anchor::TopRight,
+        Anchor::Left,
+        Anchor::Right,
+        Anchor::BottomLeft,
+        Anchor::Bottom,
+        Anchor::BottomRight,
+    ];
+
+    /// Ekran podzielony na 3x3 pola, wierszami; srodkowe pole = ustawienie dowolne.
+    pub const CELLS: [Anchor; 9] = [
+        Anchor::TopLeft,
+        Anchor::Top,
+        Anchor::TopRight,
+        Anchor::Left,
+        Anchor::Free,
+        Anchor::Right,
+        Anchor::BottomLeft,
+        Anchor::Bottom,
+        Anchor::BottomRight,
+    ];
+
+    /// Pole ekranu, w ktorym lezy punkt (poza ekranem - najblizsze).
+    pub fn at(point: eframe::egui::Pos2, screen: eframe::egui::Rect) -> Self {
+        let cell = |value: f32, start: f32, len: f32| (((value - start) / len * 3.0).floor() as i32).clamp(0, 2) as usize;
+        Self::CELLS[cell(point.y, screen.top(), screen.height()) * 3 + cell(point.x, screen.left(), screen.width())]
+    }
+
+    /// Strona w poziomie i pionie: -1 = lewo/gora, 0 = srodek, 1 = prawo/dol.
+    pub fn sides(self) -> (i8, i8) {
+        match self {
+            Anchor::Free => (0, 0),
+            Anchor::TopLeft => (-1, -1),
+            Anchor::Top => (0, -1),
+            Anchor::TopRight => (1, -1),
+            Anchor::Left => (-1, 0),
+            Anchor::Right => (1, 0),
+            Anchor::BottomLeft => (-1, 1),
+            Anchor::Bottom => (0, 1),
+            Anchor::BottomRight => (1, 1),
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Anchor::Free => tr("Dowolnie", "Anywhere"),
+            Anchor::TopLeft => tr("Lewy górny róg", "Top left"),
+            Anchor::Top => tr("Góra", "Top"),
+            Anchor::TopRight => tr("Prawy górny róg", "Top right"),
+            Anchor::Left => tr("Lewa krawędź", "Left edge"),
+            Anchor::Right => tr("Prawa krawędź", "Right edge"),
+            Anchor::BottomLeft => tr("Lewy dolny róg", "Bottom left"),
+            Anchor::Bottom => tr("Dół", "Bottom"),
+            Anchor::BottomRight => tr("Prawy dolny róg", "Bottom right"),
+        }
+    }
+}
+
+/// Jak ukladaja sie karty w grupie.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GroupDirection {
+    #[default]
+    Column,
+    Row,
+    /// Wiersze po `GroupStyle::columns` kart.
+    Grid,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GroupStyle {
+    pub direction: GroupDirection,
+    /// Odstep miedzy kartami (pt).
+    pub gap: f32,
+    pub columns: u32,
+}
+
+impl Default for GroupStyle {
+    fn default() -> Self {
+        Self { direction: GroupDirection::Column, gap: 8.0, columns: 2 }
+    }
+}
+
+impl GroupStyle {
+    pub const GAP: (f32, f32) = (0.0, 64.0);
+    pub const COLUMNS: (u32, u32) = (2, 6);
+
+    /// Na srodku gornej i dolnej krawedzi karty stoja obok siebie, w pozostalych miejscach jedna pod druga.
+    pub fn default_for(anchor: Anchor) -> Self {
+        let direction = if matches!(anchor, Anchor::Top | Anchor::Bottom) { GroupDirection::Row } else { GroupDirection::Column };
+        Self { direction, ..Self::default() }
+    }
+}
+
+/// Ustawienia grupy w jednym miejscu ekranu.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct GroupConfig {
+    pub anchor: Anchor,
+    #[serde(flatten)]
+    pub style: GroupStyle,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PanelTheme {
@@ -355,7 +488,10 @@ pub struct WidgetConfig {
     pub kind: WidgetKind,
     pub icon: WidgetIcon,
     pub footer: WidgetFooter,
+    /// Grupa, do ktorej nalezy karta. Starsze pliki nie maja tego pola - karty zostaja dowolne.
+    pub anchor: Anchor,
     /// Lewy gorny rog w punktach ekranu (logicznych, z uwzglednieniem skalowania DPI).
+    /// Dla kart w grupie wyliczany przez `overlay::groups::arrange`.
     pub pos: [f32; 2],
     pub size: [f32; 2],
     /// Przypiety widget nie da sie przesunac ani zmienic jego rozmiaru w oknie konfiguracji.
@@ -396,6 +532,7 @@ impl WidgetConfig {
             kind,
             icon: default_icon(metric),
             footer: WidgetFooter::None,
+            anchor: Anchor::Free,
             pos,
             size: kind.default_size(),
             pinned: false,
@@ -516,7 +653,9 @@ impl WidgetConfig {
     /// Dodatkowa metryka musi byc z tego samego podzespolu co glowna (karta CPU = tylko CPU).
     /// Pasek kompaktowy laczy dowolne metryki (np. GPU + RAM w jednym wierszu).
     pub fn accepts_extra(&self, metric: Metric) -> bool {
-        metric != self.metric && (self.kind == WidgetKind::Strip || metric.device() == self.metric.device())
+        metric != self.metric
+            && metric != Metric::Status
+            && (self.kind == WidgetKind::Strip || metric.device() == self.metric.device())
     }
 
     /// Metryki, ktore jeszcze mozna dolozyc do karty.
@@ -576,6 +715,10 @@ pub fn default_accent(metric: Metric) -> [u8; 3] {
         Metric::GpuMemClock => [150, 160, 255],
         Metric::GpuPower => [255, 196, 64],
         Metric::GpuFan => [170, 220, 120],
+        Metric::CpuVoltage => [190, 160, 255],
+        Metric::GpuVoltage => [255, 170, 210],
+        // Zielony jak "wszystko dobrze" - pierwszy blad i tak zmienia liczbe na czerwona.
+        Metric::WheaErrors => [120, 226, 84],
         Metric::Fps | Metric::FpsAvg => [120, 226, 84],
         Metric::FpsLow1 => [255, 196, 64],
         Metric::FpsLow01 => [255, 140, 66],
@@ -585,7 +728,7 @@ pub fn default_accent(metric: Metric) -> [u8; 3] {
         Metric::DiskRead | Metric::DiskActive => [255, 170, 90],
         Metric::DiskWrite => [236, 120, 200],
         Metric::NetDown => [90, 210, 255],
-        Metric::NetUp => [120, 226, 84],
+        Metric::NetUp | Metric::Status => [120, 226, 84],
     }
 }
 
@@ -597,7 +740,8 @@ pub fn default_icon(metric: Metric) -> WidgetIcon {
         Metric::CpuTemp | Metric::GpuTemp | Metric::GpuMemTemp => WidgetIcon::Thermometer,
         Metric::GpuHotspot => WidgetIcon::Fire,
         Metric::CpuClock | Metric::GpuClock | Metric::GpuMemClock => WidgetIcon::Gauge,
-        Metric::CpuPower | Metric::GpuPower => WidgetIcon::Lightning,
+        Metric::CpuPower | Metric::GpuPower | Metric::CpuVoltage | Metric::GpuVoltage => WidgetIcon::Lightning,
+        Metric::WheaErrors => WidgetIcon::Fire,
         Metric::GpuFan => WidgetIcon::Fan,
         Metric::Fps | Metric::FpsAvg | Metric::FpsLow1 | Metric::FpsLow01 => WidgetIcon::GameController,
         Metric::FrameTime => WidgetIcon::Timer,
@@ -605,6 +749,18 @@ pub fn default_icon(metric: Metric) -> WidgetIcon {
         Metric::FanSpeed => WidgetIcon::Fan,
         Metric::DiskRead | Metric::DiskWrite | Metric::DiskActive => WidgetIcon::Disk,
         Metric::NetDown | Metric::NetUp => WidgetIcon::Network,
+        Metric::Status => WidgetIcon::None,
+    }
+}
+
+/// Prog nieosiagalny dla obciazenia: GPU na 95-100% to w grze normalna praca, a nie problem.
+const IGNORE_LOAD: f32 = 101.0;
+
+impl WidgetConfig {
+    /// Obciazenie GPU bez zoltego i czerwonego koloru - w ukladach, ktore maja ostrzegac tylko o problemach.
+    pub fn without_load_warning(mut self) -> Self {
+        (self.warn_threshold, self.crit_threshold) = (IGNORE_LOAD, IGNORE_LOAD);
+        self
     }
 }
 
@@ -637,6 +793,12 @@ pub struct Config {
     /// Magnetyczne przyciaganie do krawedzi ekranu i innych widgetow.
     pub snap_to_edges: bool,
     pub snap_distance: f32,
+    /// Odstep grup kart od krawedzi ekranu (pt).
+    pub group_margin: f32,
+    /// Podglad ekranu ze skroconym pustym miejscem (wieksze karty); wylaczony = proporcje monitora.
+    pub preview_compact: bool,
+    /// Czy przewodnik po programie zostal juz ukonczony albo pominiety.
+    pub guide_seen: bool,
     pub animations: bool,
     /// Globalny mnoznik krycia calego overlaya 0.1..1.
     pub overlay_opacity: f32,
@@ -651,7 +813,67 @@ pub struct Config {
     pub disk: String,
     /// Karta sieciowa dla metryk sieci (nazwa, np. "Ethernet"); pusty = suma kart fizycznych.
     pub network_adapter: String,
+    /// Zmienione ustawienia grup; brak wpisu = `GroupStyle::default_for`.
+    // Plik sprzed grup nie moze dostac grup z domyslnego ukladu startowego.
+    #[serde(default = "Vec::new")]
+    pub groups: Vec<GroupConfig>,
     pub widgets: Vec<WidgetConfig>,
+    /// Czy uklad kart zmienia sie sam po uruchomieniu znanej gry.
+    pub game_layouts: bool,
+    /// Gry (klucz jak w `GameLayout::game`), ktore maja uzywac glownego ukladu.
+    pub disabled_games: Vec<String>,
+    /// Uklady gier zmienione albo dodane przez uzytkownika; reszta pochodzi z szablonow (`games`).
+    pub games: Vec<GameLayout>,
+    /// Uklad pokazywany teraz w `widgets` i `groups` (w pliku pod nimi jest zawsze uklad glowny).
+    #[serde(skip)]
+    pub(crate) active: ActiveLayout,
+}
+
+/// Karty i grupy jednego ukladu.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct CardLayout {
+    pub widgets: Vec<WidgetConfig>,
+    pub groups: Vec<GroupConfig>,
+}
+
+impl CardLayout {
+    /// Uklad do porownan: pozycje kart w grupach sa wyliczane, wiec nie sa czescia ukladu.
+    pub fn of(config: &Config) -> Self {
+        let mut widgets = config.widgets.clone();
+        for widget in widgets.iter_mut().filter(|w| w.anchor != Anchor::Free) {
+            widget.pos = [0.0, 0.0];
+        }
+        Self { widgets, groups: config.groups.clone() }
+    }
+
+    pub fn restore(self, config: &mut Config) {
+        config.widgets = self.widgets;
+        config.groups = self.groups;
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GameLayout {
+    /// Klucz szablonu z `games::GAMES` albo nazwa pliku exe gry.
+    pub game: String,
+    pub groups: Vec<GroupConfig>,
+    pub widgets: Vec<WidgetConfig>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct ActiveLayout {
+    /// `None` = uklad glowny.
+    game: Option<String>,
+    /// Uklad glowny odlozony na czas pokazywania ukladu gry.
+    main: CardLayout,
+    /// Szablon, z ktorego powstal uklad - bez zmian uzytkownika nie trafia do pliku.
+    pristine: Option<CardLayout>,
+}
+
+/// Nazwa gry do pokazania (dla wlasnych gier: plik bez rozszerzenia).
+pub fn game_name(game: &str) -> &str {
+    crate::games::by_key(game).map_or_else(|| game.strip_suffix(".exe").unwrap_or(game), |g| g.name)
 }
 
 impl Default for Config {
@@ -671,6 +893,9 @@ impl Default for Config {
             snap_to_grid: true,
             snap_to_edges: true,
             snap_distance: 10.0,
+            group_margin: 16.0,
+            preview_compact: true,
+            guide_seen: false,
             animations: true,
             overlay_opacity: 1.0,
             font_boost: 0,
@@ -679,7 +904,15 @@ impl Default for Config {
             language: LanguageSetting::Auto,
             disk: String::new(),
             network_adapter: String::new(),
+            groups: vec![GroupConfig {
+                anchor: Anchor::TopLeft,
+                style: GroupStyle { direction: GroupDirection::Row, ..GroupStyle::default() },
+            }],
             widgets: default_widgets(),
+            game_layouts: true,
+            disabled_games: Vec::new(),
+            games: Vec::new(),
+            active: ActiveLayout::default(),
         }
     }
 }
@@ -711,18 +944,184 @@ pub fn suggested_widget(id: u64, metric: Metric, kind: WidgetKind, pos: [f32; 2]
         _ => widget,
     };
     let footer = match (metric, kind) {
-        (_, WidgetKind::Gauge | WidgetKind::Fans | WidgetKind::Strip) => WidgetFooter::None,
+        (_, WidgetKind::Gauge | WidgetKind::Fans | WidgetKind::Strip | WidgetKind::Status) => WidgetFooter::None,
         (Metric::GpuLoad, _) => WidgetFooter::VramBar,
         _ => WidgetFooter::Stats,
     };
     widget.with_footer(footer)
 }
 
+/// Gotowy uklad do wyboru w oknie konfiguracji.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LayoutPreset {
+    /// Jeden wiersz paskow na srodku gornej krawedzi.
+    Minimal,
+    /// Cztery wykresy jeden pod drugim.
+    Column,
+    /// Siatka CPU/GPU, FPS i paski pamieci w trzech rogach.
+    Full,
+    /// Co ogranicza wydajnosc gry.
+    GamePerformance,
+    GpuOverclock,
+    GpuUndervolt,
+    CpuOverclock,
+    CpuUndervolt,
+    RamTest,
+}
+
+impl LayoutPreset {
+    pub const EVERYDAY: [LayoutPreset; 3] = [LayoutPreset::Minimal, LayoutPreset::Column, LayoutPreset::Full];
+    /// Uklady do konkretnych zadan, z opisem, na co patrzec.
+    pub const TUNING: [LayoutPreset; 6] = [
+        LayoutPreset::GamePerformance,
+        LayoutPreset::GpuOverclock,
+        LayoutPreset::GpuUndervolt,
+        LayoutPreset::CpuOverclock,
+        LayoutPreset::CpuUndervolt,
+        LayoutPreset::RamTest,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            LayoutPreset::Minimal => tr("Minimalny", "Minimal"),
+            LayoutPreset::Column => tr("Kolumna", "Column"),
+            LayoutPreset::Full => tr("Pełny", "Full"),
+            LayoutPreset::GamePerformance => tr("Wydajność gry", "Game performance"),
+            LayoutPreset::GpuOverclock => tr("Podkręcanie karty graficznej", "GPU overclocking"),
+            LayoutPreset::GpuUndervolt => tr("Undervolting karty graficznej", "GPU undervolting"),
+            LayoutPreset::CpuOverclock => tr("Podkręcanie procesora", "CPU overclocking"),
+            LayoutPreset::CpuUndervolt => tr("Undervolting procesora", "CPU undervolting"),
+            LayoutPreset::RamTest => tr("Test podkręconego RAM-u", "RAM overclock testing"),
+        }
+    }
+
+    /// Na co patrzec przy tym zadaniu (pusty dla ukladow codziennych).
+    pub fn hint(self) -> &'static str {
+        match self {
+            LayoutPreset::Minimal | LayoutPreset::Column | LayoutPreset::Full => "",
+            LayoutPreset::GamePerformance => tr(
+                "GPU blisko 100% to normalna praca - wydajność ogranicza karta. Gdy GPU jest wyraźnie niżej, a FPS za niski, ogranicza procesor albo limit FPS. 1% low dużo niższe od średniej i skoki czasu klatki to zacięcia: sprawdź, czy nie kończy się VRAM lub RAM i czy dysk nie jest zajęty.",
+                "GPU near 100% is normal - the card is the limit. If the GPU is clearly lower and FPS is too low, the CPU or an FPS cap is the limit. 1% low far below the average and frame time spikes mean stutter: check whether VRAM or RAM is running out and whether the disk is busy.",
+            ),
+            LayoutPreset::GpuOverclock => tr(
+                "Zegar powinien trzymać się wysoko pod obciążeniem. Gdy spada, zwykle ogranicza go limit mocy albo temperatura - zobacz moc i hotspot. Po podkręceniu pamięci patrz na FPS: gdy przestaje rosnąć albo spada, pamięć poprawia błędy i zegar jest za wysoki.",
+                "The clock should stay high under load. When it drops, the power limit or temperature is usually the cause - see power and hotspot. After overclocking memory watch FPS: when it stops growing or falls, the memory is correcting errors and the clock is too high.",
+            ),
+            LayoutPreset::GpuUndervolt => tr(
+                "Cel: niższe napięcie i moc przy tym samym zegarze i FPS. Zegar ma stać równo na ustawionym punkcie krzywej. Porównaj 1% low sprzed zmiany i po niej. Zawieszenie gry albo restart sterownika oznacza za niskie napięcie.",
+                "The goal: lower voltage and power at the same clock and FPS. The clock should sit steadily at the chosen curve point. Compare 1% low before and after. A game crash or driver reset means the voltage is too low.",
+            ),
+            LayoutPreset::CpuOverclock => tr(
+                "Pod pełnym obciążeniem zegar nie powinien spadać. Gdy spada przy wysokiej temperaturze lub mocy, procesor się ogranicza. Licznik WHEA musi zostać na 0 - nawet jeden błąd oznacza niestabilne ustawienie.",
+                "Under full load the clock should not drop. If it drops at a high temperature or power, the CPU is throttling. The WHEA counter must stay at 0 - even one error means the settings are unstable.",
+            ),
+            LayoutPreset::CpuUndervolt => tr(
+                "Cel: niższa temperatura i moc bez utraty zegara. Testuj też w spoczynku i lekkim obciążeniu, bo tam za niskie napięcie często wychodzi najpierw. Licznik WHEA musi zostać na 0. Wynik testu też porównaj, bo zegar może wyglądać dobrze mimo gorszej wydajności.",
+                "The goal: lower temperature and power without losing clock speed. Test at idle and light load too, as too low a voltage often shows up there first. The WHEA counter must stay at 0. Compare benchmark scores as well, because the clock can look fine while performance drops.",
+            ),
+            LayoutPreset::RamTest => tr(
+                "Overlay nie zastąpi testu pamięci: uruchom TestMem5, Karhu albo podobny i patrz na licznik WHEA - ma zostać na 0. Test powinien zająć prawie cały RAM. W grze porównaj 1% i 0.1% low, bo tam szybszy RAM widać najbardziej. Temperatury modułów RAM ArtVitals nie mierzy.",
+                "The overlay doesn't replace a memory test: run TestMem5, Karhu or similar and watch the WHEA counter - it must stay at 0. The test should fill almost all RAM. In games compare 1% and 0.1% low, where faster RAM shows the most. ArtVitals doesn't measure RAM module temperatures.",
+            ),
+        }
+    }
+
+    /// Karty i ustawienia grup. Paski kompaktowe trzeba jeszcze dopasowac do tresci.
+    pub fn build(self) -> (Vec<WidgetConfig>, Vec<GroupConfig>) {
+        use Anchor::{BottomRight, Top, TopLeft, TopRight};
+        use Metric::*;
+        use WidgetKind::{Graph, Number, Strip};
+        let suggested = |metric, kind, anchor| (suggested_widget(0, metric, kind, [0.0, 0.0]), anchor);
+        // Wykres z metrykami dodatkowymi jako wartosci i z min / sr. / max w stopce.
+        let detailed = |metric, extra: &[Metric]| {
+            let widget = WidgetConfig::new(0, metric, Graph, [0.0, 0.0]).with_footer(WidgetFooter::Stats);
+            (extra.iter().fold(widget, |w, m| w.with_extra(*m, ExtraChart::Value)), TopLeft)
+        };
+        let errors = || (WidgetConfig::new(0, WheaErrors, Number, [0.0, 0.0]), TopLeft);
+        let fps = || detailed(Fps, &[FpsAvg, FpsLow1, FpsLow01]);
+
+        let cards = match self {
+            LayoutPreset::Minimal => [Fps, CpuLoad, GpuLoad].map(|m| suggested(m, Strip, Top)).to_vec(),
+            LayoutPreset::Column => [Fps, CpuLoad, GpuLoad, RamUsage].map(|m| suggested(m, Graph, TopLeft)).to_vec(),
+            LayoutPreset::Full => vec![
+                suggested(CpuLoad, Graph, TopLeft),
+                suggested(GpuLoad, Graph, TopLeft),
+                suggested(CpuTemp, Graph, TopLeft),
+                suggested(GpuTemp, Graph, TopLeft),
+                suggested(Fps, Graph, TopRight),
+                suggested(RamUsage, Strip, BottomRight),
+                suggested(DiskRead, Strip, BottomRight),
+                suggested(NetDown, Strip, BottomRight),
+            ],
+            LayoutPreset::GamePerformance => {
+                let mut memory = WidgetConfig::new(0, VramUsage, Strip, [0.0, 0.0]);
+                for metric in [RamUsage, DiskActive] {
+                    memory.add_extra(metric, ExtraChart::Value);
+                }
+                vec![
+                    fps(),
+                    detailed(FrameTime, &[]),
+                    (detailed(GpuLoad, &[GpuTemp, GpuClock]).0.without_load_warning(), TopLeft),
+                    detailed(CpuLoad, &[CpuTemp, CpuClock]),
+                    (memory, TopLeft),
+                ]
+            }
+            LayoutPreset::GpuOverclock => vec![
+                // Trzy dodatki trafiaja do siatki pod liczba - przy dwoch szerokie "10.5 GHz" gubi podpis.
+                detailed(GpuClock, &[GpuMemClock, GpuVoltage, GpuLoad]),
+                detailed(GpuPower, &[GpuFan]),
+                detailed(GpuTemp, &[GpuHotspot, GpuMemTemp]),
+                fps(),
+            ],
+            LayoutPreset::GpuUndervolt => vec![
+                detailed(GpuVoltage, &[GpuLoad]),
+                detailed(GpuClock, &[]),
+                detailed(GpuPower, &[GpuTemp, GpuHotspot]),
+                fps(),
+            ],
+            LayoutPreset::CpuOverclock => vec![
+                detailed(CpuClock, &[CpuLoad]),
+                detailed(CpuVoltage, &[]),
+                detailed(CpuTemp, &[]),
+                detailed(CpuPower, &[]),
+                errors(),
+            ],
+            LayoutPreset::CpuUndervolt => vec![
+                detailed(CpuVoltage, &[CpuLoad]),
+                detailed(CpuClock, &[]),
+                detailed(CpuPower, &[CpuTemp]),
+                errors(),
+            ],
+            LayoutPreset::RamTest => vec![
+                errors(),
+                detailed(RamUsage, &[RamUsed]),
+                detailed(CpuTemp, &[CpuPower, CpuLoad]),
+                fps(),
+                detailed(FrameTime, &[]),
+            ],
+        };
+        let widgets = cards.into_iter().zip(1..).map(|((mut widget, anchor), id)| {
+            widget.id = id;
+            widget.anchor = anchor;
+            widget
+        });
+        let groups = if self == LayoutPreset::Full {
+            let style = GroupStyle { direction: GroupDirection::Grid, ..GroupStyle::default() };
+            vec![GroupConfig { anchor: TopLeft, style }]
+        } else {
+            Vec::new()
+        };
+        (widgets.collect(), groups)
+    }
+}
+
 /// Domyslny uklad: dwie karty w rzedzie w lewym gornym rogu ekranu.
 fn default_widgets() -> Vec<WidgetConfig> {
-    let cpu = suggested_widget(1, Metric::CpuLoad, WidgetKind::Graph, [16.0, 16.0]);
+    let mut cpu = suggested_widget(1, Metric::CpuLoad, WidgetKind::Graph, [16.0, 16.0]);
     let gpu_x = cpu.pos[0] + cpu.size[0] + 8.0;
-    let gpu = suggested_widget(2, Metric::GpuLoad, WidgetKind::Graph, [gpu_x, 16.0]);
+    let mut gpu = suggested_widget(2, Metric::GpuLoad, WidgetKind::Graph, [gpu_x, 16.0]);
+    cpu.anchor = Anchor::TopLeft;
+    gpu.anchor = Anchor::TopLeft;
     vec![cpu, gpu]
 }
 
@@ -749,7 +1148,7 @@ impl Config {
     pub fn set_font_boost(&mut self, boost: u32) {
         let boost = boost.min(MAX_FONT_BOOST);
         let (old, new) = (text_scale_for(self.font_boost), text_scale_for(boost));
-        for widget in &mut self.widgets {
+        for widget in self.all_layouts().flat_map(|(widgets, _)| widgets) {
             let (before, after) = (widget.content_size_at(old), widget.content_size_at(new));
             for (axis, min_size) in widget.kind.min_size().into_iter().enumerate() {
                 let resized = widget.size[axis] * after[axis] / before[axis];
@@ -765,6 +1164,17 @@ impl Config {
         crate::i18n::set_current(self.language.resolve());
     }
 
+    pub fn group_style(&self, anchor: Anchor) -> GroupStyle {
+        self.groups.iter().find(|g| g.anchor == anchor).map_or_else(|| GroupStyle::default_for(anchor), |g| g.style)
+    }
+
+    pub fn set_group_style(&mut self, anchor: Anchor, style: GroupStyle) {
+        match self.groups.iter_mut().find(|g| g.anchor == anchor) {
+            Some(group) => group.style = style,
+            None => self.groups.push(GroupConfig { anchor, style }),
+        }
+    }
+
     pub fn next_widget_id(&self) -> u64 {
         self.widgets.iter().map(|w| w.id).max().unwrap_or(0) + 1
     }
@@ -778,63 +1188,164 @@ impl Config {
         self.grid_size = finite_or(self.grid_size, 8.0).clamp(2.0, 64.0);
         self.snap_distance = finite_or(self.snap_distance, 10.0).clamp(0.0, 64.0);
         self.overlay_opacity = finite_or(self.overlay_opacity, 1.0).clamp(0.1, 1.0);
+        self.group_margin = finite_or(self.group_margin, 16.0).clamp(0.0, 200.0);
         // Rozmiary kart w pliku sa juz zapisane dla tej czcionki - tylko ustawiamy skale.
         self.font_boost = self.font_boost.min(MAX_FONT_BOOST);
         set_text_scale(text_scale_for(self.font_boost));
         self.apply_language();
 
-        let mut seen_ids = std::collections::HashSet::new();
-        let mut next_id = self.next_widget_id();
-        for widget in &mut self.widgets {
-            // Zduplikowane id psuja zaznaczanie i przeciaganie, wiec nadajemy nowe.
-            if !seen_ids.insert(widget.id) {
-                widget.id = next_id;
-                seen_ids.insert(next_id);
-                next_id += 1;
-            }
-            for (axis, min_size) in widget.kind.min_size().into_iter().enumerate() {
-                widget.pos[axis] = finite_or(widget.pos[axis], 0.0).clamp(-MAX_WIDGET_SIZE, 10_000.0);
-                widget.size[axis] = finite_or(widget.size[axis], min_size).clamp(min_size, MAX_WIDGET_SIZE);
-            }
-            widget.background_opacity = finite_or(widget.background_opacity, 0.55).clamp(0.0, 1.0);
-            widget.warn_threshold = finite_or(widget.warn_threshold, 75.0);
-            widget.crit_threshold = finite_or(widget.crit_threshold, 90.0);
-            // Krytyczny prog lezy "dalej" niz ostrzezenie: wyzej dla temperatur, nizej dla FPS.
-            let reversed = if widget.metric.higher_is_worse() {
-                widget.crit_threshold < widget.warn_threshold
-            } else {
-                widget.crit_threshold > widget.warn_threshold
-            };
-            if reversed {
-                std::mem::swap(&mut widget.warn_threshold, &mut widget.crit_threshold);
-            }
-            widget.title.truncate(64);
-            if !widget.kind.fits(widget.metric) {
-                widget.set_kind(WidgetKind::for_metric(widget.metric)[0]);
-            }
-            // Migracja starego pola `secondary` + porzadki w liscie dodatkowych metryk.
-            if let Some(legacy) = widget.legacy_secondary.take()
-                && !widget.has_extra(legacy)
-            {
-                widget.extra.insert(0, ExtraMetric { metric: legacy, chart: ExtraChart::Line });
-            }
-            if widget.legacy_plot_extra.take() == Some(false) {
-                for extra in &mut widget.extra {
-                    extra.chart = ExtraChart::Value;
-                }
-            }
-            widget.drop_mismatched();
-            // Wysokosc paska kompaktowego zawsze wynika z czcionki.
-            let font = finite_or(widget.strip.font_size, 16.0).clamp(STRIP_FONT_RANGE.0, STRIP_FONT_RANGE.1);
-            widget.strip.font_size = font;
-            if widget.kind == WidgetKind::Strip {
-                widget.size[1] = strip_height(font);
-            }
+        self.games.retain(|g| !g.game.trim().is_empty());
+        for (widgets, groups) in self.all_layouts() {
+            sanitize_groups(groups);
+            sanitize_widgets(widgets);
         }
     }
 
+    /// Uklad widoczny teraz, odlozony glowny i zapisane uklady gier.
+    fn all_layouts(&mut self) -> impl Iterator<Item = (&mut Vec<WidgetConfig>, &mut Vec<GroupConfig>)> {
+        let main = &mut self.active.main;
+        let pristine = self.active.pristine.iter_mut().map(|l| (&mut l.widgets, &mut l.groups));
+        [(&mut self.widgets, &mut self.groups), (&mut main.widgets, &mut main.groups)]
+            .into_iter()
+            .chain(pristine)
+            .chain(self.games.iter_mut().map(|g| (&mut g.widgets, &mut g.groups)))
+    }
+
+    /// Gra, ktorej uklad jest teraz pokazywany; `None` = uklad glowny.
+    pub fn active_game(&self) -> Option<&str> {
+        self.active.game.as_deref()
+    }
+
+    /// Klucz ukladu dla programu `exe`: gra z szablonu albo dodana przez uzytkownika.
+    pub fn game_for_exe(&self, exe: &str) -> Option<String> {
+        crate::games::by_exe(exe).map(|g| g.key.to_owned()).or_else(|| {
+            self.games.iter().find(|g| g.game.eq_ignore_ascii_case(exe)).map(|g| g.game.clone())
+        })
+    }
+
+    /// Przelacza `widgets` i `groups` na uklad gry (`None` = glowny), zapamietujac dotychczasowy.
+    /// Zwraca `true`, gdy karty powstaly z szablonu - trzeba je dopasowac do tresci
+    /// i wywolac `mark_pristine`.
+    pub fn show_layout(&mut self, game: Option<&str>) -> bool {
+        if self.active.game.as_deref() == game {
+            return false;
+        }
+        if let Some(current) = self.active.game.take() {
+            let layout = CardLayout { widgets: std::mem::take(&mut self.widgets), groups: std::mem::take(&mut self.groups) };
+            std::mem::take(&mut self.active.main).restore(self);
+            self.store_game(current, layout);
+        }
+        let Some(game) = game else { return false };
+        self.active.main = CardLayout { widgets: std::mem::take(&mut self.widgets), groups: std::mem::take(&mut self.groups) };
+        self.active.game = Some(game.to_owned());
+        self.active.pristine = None;
+        if let Some(saved) = self.games.iter().find(|g| g.game == game) {
+            self.widgets = saved.widgets.clone();
+            self.groups = saved.groups.clone();
+            return false;
+        }
+        self.widgets = crate::games::by_key(game)
+            .map_or_else(|| crate::games::glance_cards(Anchor::TopLeft, (60.0, 30.0)), |template| template.cards());
+        true
+    }
+
+    fn store_game(&mut self, game: String, layout: CardLayout) {
+        let mut shown = Config { widgets: layout.widgets, groups: layout.groups, ..Default::default() };
+        if self.active.pristine.take().is_some_and(|p| p == CardLayout::of(&shown)) {
+            return;
+        }
+        let entry = GameLayout { game, widgets: std::mem::take(&mut shown.widgets), groups: std::mem::take(&mut shown.groups) };
+        match self.games.iter_mut().find(|g| g.game == entry.game) {
+            Some(saved) => *saved = entry,
+            None => self.games.push(entry),
+        }
+    }
+
+    /// Uznaje obecne karty za nietkniety szablon gry. Gra spoza szablonow jest zapisywana zawsze.
+    pub fn mark_pristine(&mut self) {
+        let from_template = self.active.game.as_deref().is_some_and(|g| crate::games::by_key(g).is_some());
+        self.active.pristine = from_template.then(|| CardLayout::of(self));
+    }
+
+    /// Czy pokazywany uklad gry rozni sie od szablonu.
+    pub fn is_customised(&self) -> bool {
+        self.active.game.is_some() && self.active.pristine.as_ref().is_none_or(|p| *p != CardLayout::of(self))
+    }
+
+    /// Usuwa zapisany uklad pokazywanej gry i wraca do glownego.
+    pub fn forget_active_game(&mut self) -> Option<String> {
+        let game = self.active.game.clone()?;
+        self.show_layout(None);
+        self.games.retain(|g| g.game != game);
+        Some(game)
+    }
+}
+
+fn sanitize_groups(groups: &mut Vec<GroupConfig>) {
+    let mut seen = std::collections::HashSet::new();
+    groups.retain(|g| g.anchor != Anchor::Free && seen.insert(g.anchor));
+    for group in groups {
+        group.style.gap = finite_or(group.style.gap, 8.0).clamp(GroupStyle::GAP.0, GroupStyle::GAP.1);
+        group.style.columns = group.style.columns.clamp(GroupStyle::COLUMNS.0, GroupStyle::COLUMNS.1);
+    }
+}
+
+fn sanitize_widgets(widgets: &mut [WidgetConfig]) {
+    let mut seen_ids = std::collections::HashSet::new();
+    let mut next_id = widgets.iter().map(|w| w.id).max().unwrap_or(0) + 1;
+    for widget in widgets {
+        // Zduplikowane id psuja zaznaczanie i przeciaganie, wiec nadajemy nowe.
+        if !seen_ids.insert(widget.id) {
+            widget.id = next_id;
+            seen_ids.insert(next_id);
+            next_id += 1;
+        }
+        for (axis, min_size) in widget.kind.min_size().into_iter().enumerate() {
+            widget.pos[axis] = finite_or(widget.pos[axis], 0.0).clamp(-MAX_WIDGET_SIZE, 10_000.0);
+            widget.size[axis] = finite_or(widget.size[axis], min_size).clamp(min_size, MAX_WIDGET_SIZE);
+        }
+        widget.background_opacity = finite_or(widget.background_opacity, 0.55).clamp(0.0, 1.0);
+        widget.warn_threshold = finite_or(widget.warn_threshold, 75.0);
+        widget.crit_threshold = finite_or(widget.crit_threshold, 90.0);
+        // Krytyczny prog lezy "dalej" niz ostrzezenie: wyzej dla temperatur, nizej dla FPS.
+        let reversed = if widget.metric.higher_is_worse() {
+            widget.crit_threshold < widget.warn_threshold
+        } else {
+            widget.crit_threshold > widget.warn_threshold
+        };
+        if reversed {
+            std::mem::swap(&mut widget.warn_threshold, &mut widget.crit_threshold);
+        }
+        widget.title.truncate(64);
+        if !widget.kind.fits(widget.metric) {
+            widget.set_kind(WidgetKind::for_metric(widget.metric)[0]);
+        }
+        // Migracja starego pola `secondary` + porzadki w liscie dodatkowych metryk.
+        if let Some(legacy) = widget.legacy_secondary.take()
+            && !widget.has_extra(legacy)
+        {
+            widget.extra.insert(0, ExtraMetric { metric: legacy, chart: ExtraChart::Line });
+        }
+        if widget.legacy_plot_extra.take() == Some(false) {
+            for extra in &mut widget.extra {
+                extra.chart = ExtraChart::Value;
+            }
+        }
+        widget.drop_mismatched();
+        // Wysokosc paska kompaktowego zawsze wynika z czcionki.
+        let font = finite_or(widget.strip.font_size, 16.0).clamp(STRIP_FONT_RANGE.0, STRIP_FONT_RANGE.1);
+        widget.strip.font_size = font;
+        if widget.kind == WidgetKind::Strip {
+            widget.size[1] = strip_height(font);
+        }
+    }
+}
+
+impl Config {
     pub fn to_toml(&self) -> Result<String, toml::ser::Error> {
-        toml::to_string_pretty(self)
+        let mut saved = self.clone();
+        saved.show_layout(None);
+        toml::to_string_pretty(&saved)
     }
 
     pub fn from_toml(text: &str) -> Result<Self, toml::de::Error> {
@@ -1025,7 +1536,10 @@ mod tests {
     #[test]
     fn card_accepts_only_metrics_of_its_device() {
         let cpu = WidgetConfig::new(1, Metric::CpuLoad, WidgetKind::Graph, [0.0, 0.0]);
-        assert_eq!(cpu.available_extra(), vec![Metric::CpuTemp, Metric::CpuClock, Metric::CpuPower]);
+        assert_eq!(
+            cpu.available_extra(),
+            vec![Metric::CpuTemp, Metric::CpuClock, Metric::CpuPower, Metric::CpuVoltage, Metric::WheaErrors]
+        );
         let gpu = WidgetConfig::new(2, Metric::GpuTemp, WidgetKind::Bar, [0.0, 0.0]);
         assert!(gpu.available_extra().iter().all(|m| m.device() == crate::metrics::Device::Gpu));
         assert!(gpu.available_extra().contains(&Metric::GpuHotspot));
@@ -1127,6 +1641,70 @@ mod tests {
         let config = Config::from_toml("language = \"pl\"").unwrap();
         assert_eq!(config.language, LanguageSetting::Pl);
         assert_eq!(crate::i18n::current(), crate::i18n::Lang::Pl);
+    }
+
+    #[test]
+    fn old_layout_stays_free_and_groups_roundtrip() {
+        let old = Config::from_toml("[[widgets]]\nid = 1\nmetric = \"fps\"\nkind = \"graph\"\npos = [300.0, 40.0]").unwrap();
+        assert_eq!((old.widgets[0].anchor, old.widgets[0].pos), (Anchor::Free, [300.0, 40.0]));
+        assert!(old.groups.is_empty());
+
+        for preset in LayoutPreset::EVERYDAY.into_iter().chain(LayoutPreset::TUNING) {
+            let (widgets, groups) = preset.build();
+            let config = Config { widgets, groups, ..Default::default() };
+            assert_eq!(Config::from_toml(&config.to_toml().unwrap()).unwrap(), config);
+        }
+    }
+
+    #[test]
+    fn game_layout_is_saved_only_after_a_change() {
+        let mut config = Config::default();
+        let main = config.widgets.clone();
+        assert!(config.show_layout(Some("cs2")));
+        config.mark_pristine();
+        assert_ne!(config.widgets, main);
+        assert!(!config.is_customised());
+        // W pliku pod `widgets` zostaje uklad glowny, a nietkniety szablon sie nie zapisuje.
+        let saved = Config::from_toml(&config.to_toml().unwrap()).unwrap();
+        assert_eq!(saved.widgets, main);
+        assert!(saved.games.is_empty());
+
+        config.widgets.truncate(2);
+        assert!(config.is_customised());
+        let mut saved = Config::from_toml(&config.to_toml().unwrap()).unwrap();
+        assert_eq!((saved.widgets.len(), saved.games[0].widgets.len()), (main.len(), 2));
+        assert!(!saved.show_layout(Some("cs2")));
+        assert_eq!(saved.widgets.len(), 2);
+
+        config.show_layout(Some("dota2"));
+        config.mark_pristine();
+        config.show_layout(None);
+        assert_eq!(config.widgets, main);
+        assert_eq!(config.games.len(), 1);
+
+        config.show_layout(Some("cs2"));
+        assert_eq!(config.forget_active_game().as_deref(), Some("cs2"));
+        assert_eq!(config.widgets, main);
+        assert!(config.games.is_empty());
+    }
+
+    #[test]
+    fn own_game_is_found_by_exe() {
+        let mut config = Config::default();
+        assert_eq!(config.game_for_exe("CS2.exe").as_deref(), Some("cs2"));
+        assert_eq!(config.game_for_exe("My.exe"), None);
+        config.show_layout(Some("My.exe"));
+        config.mark_pristine();
+        config.show_layout(None);
+        assert_eq!(config.game_for_exe("my.EXE").as_deref(), Some("My.exe"));
+    }
+
+    #[test]
+    fn broken_groups_are_repaired() {
+        let text = "[[groups]]\nanchor = \"top\"\ngap = 999.0\ncolumns = 0\n[[groups]]\nanchor = \"top\"\n[[groups]]\nanchor = \"free\"";
+        let config = Config::from_toml(text).unwrap();
+        assert_eq!(config.groups.len(), 1);
+        assert_eq!((config.groups[0].style.gap, config.groups[0].style.columns), (GroupStyle::GAP.1, GroupStyle::COLUMNS.0));
     }
 
     #[test]

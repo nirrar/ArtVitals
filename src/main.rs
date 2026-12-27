@@ -12,6 +12,8 @@
 
 mod autostart;
 mod config;
+mod games;
+mod health;
 mod i18n;
 mod icons;
 mod metrics;

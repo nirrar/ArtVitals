@@ -478,17 +478,7 @@ impl crate::recording::FrameSource for FpsMonitor {
     }
 
     fn is_running(&self, pid: u32) -> bool {
-        unsafe {
-            let handle = match OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) {
-                Ok(handle) => handle,
-                // Brak dostepu = proces istnieje (np. chroniony przez anti-cheat).
-                Err(err) => return err.code() == ERROR_ACCESS_DENIED.to_hresult(),
-            };
-            let mut code = 0u32;
-            let read = GetExitCodeProcess(handle, &mut code);
-            let _ = CloseHandle(handle);
-            read.is_err() || code == STILL_ACTIVE.0 as u32
-        }
+        process_running(pid)
     }
 }
 
@@ -505,7 +495,7 @@ impl Drop for FpsMonitor {
     }
 }
 
-fn foreground_pid() -> Option<u32> {
+pub(crate) fn foreground_pid() -> Option<u32> {
     unsafe {
         let window = GetForegroundWindow();
         if window.is_invalid() {
@@ -521,7 +511,7 @@ fn foreground_pid() -> Option<u32> {
 /// bez ramki). Nie licza sie: zmaksymalizowane zwykle okno (z paskiem tytulu, nawet gdy pasek
 /// zadan jest ukryty), pulpit (Progman explorera), okna ukryte przez DWM ("cloaked", np. TextInputHost)
 /// oraz nakladki - okna narzedziowe, przezroczyste dla myszy albo nieaktywowalne (NVIDIA, Steam, Discord).
-fn has_game_window(pid: u32) -> bool {
+pub(crate) fn has_game_window(pid: u32) -> bool {
     struct Search {
         pid: u32,
         found: bool,
@@ -578,6 +568,21 @@ pub(crate) unsafe fn is_game_window(hwnd: HWND) -> bool {
     }
 }
 
+/// Czy proces jeszcze dziala. Proces, ktorego nie da sie otworzyc, uznajemy za zakonczony.
+pub(crate) fn process_running(pid: u32) -> bool {
+    unsafe {
+        let handle = match OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) {
+            Ok(handle) => handle,
+            // Brak dostepu = proces istnieje (np. chroniony przez anti-cheat).
+            Err(err) => return err.code() == ERROR_ACCESS_DENIED.to_hresult(),
+        };
+        let mut code = 0u32;
+        let read = GetExitCodeProcess(handle, &mut code);
+        let _ = CloseHandle(handle);
+        read.is_err() || code == STILL_ACTIVE.0 as u32
+    }
+}
+
 /// Okno zakrywa caly prostokat monitora (moze wystawac poza niego).
 fn covers(window: &RECT, monitor: &RECT) -> bool {
     window.left <= monitor.left
@@ -586,7 +591,7 @@ fn covers(window: &RECT, monitor: &RECT) -> bool {
         && window.bottom >= monitor.bottom
 }
 
-fn process_exe_name(pid: u32) -> Option<String> {
+pub(crate) fn process_exe_name(pid: u32) -> Option<String> {
     unsafe {
         let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
         let mut buffer = [0u16; 512];

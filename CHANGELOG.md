@@ -8,6 +8,34 @@ Wersjonowanie semantyczne (`MAJOR.MINOR.PATCH`), numer w `Cargo.toml`:
 Wersja jest widoczna w oknie konfiguracji (przy tytule), w podpowiedzi ikony w zasobniku
 i w pierwszej linii `overlay.log` (obok exe w wersji portable albo w `%APPDATA%\ArtVitals`).
 
+## [0.11.0] - 2026-12-27
+### Dodane
+- **Układy kart dla gier.** 32 gry e-sportowe (m.in. CS2, VALORANT, League of Legends, Dota 2, Fortnite, Apex Legends,
+  Overwatch 2, Rainbow Six Siege, PUBG, Call of Duty, Rocket League, EA SPORTS FC, Street Fighter 6, TEKKEN 8) mają gotowy
+  układ, który włącza się po uruchomieniu gry i znika po jej zamknięciu. Miejsce kart dobrane do domyślnego interfejsu
+  gry. Każdy układ można zmienić, wyłączyć albo przywrócić, a działającej grze spoza listy dodać własny.
+  Wykrywanie gry nie wymaga administratora.
+- **Karta „Status”**: „Wszystko OK” albo najważniejszy problem (temperatury, VRAM, RAM, zacięcia, błędy sprzętowe),
+  a pod nim to, co ogranicza FPS.
+- **Gotowe układy** z podpowiedzią, na co patrzeć: wydajność gry, podkręcanie i undervolting karty graficznej, podkręcanie
+  i undervolting procesora, test podkręconego RAM-u oraz trzy codzienne (minimalny, kolumna, pełny).
+- **Przewodnik** przy pierwszym otwarciu okna konfiguracji; później w panelu: „Przewodnik po programie”.
+- **Grupy kart**: karta upuszczona w rogu albo przy krawędzi dołącza do tamtejszej grupy, która sama się układa
+  (kolumna, rząd, siatka) i trzyma krawędzi po zmianie rozdzielczości. Alt albo środek ekranu = dowolne miejsce.
+- Cofanie i ponawianie zmian kart (`Ctrl+Z`, `Ctrl+Y`), kafelki nowych kart do przeciągnięcia na ekran.
+- Nowe metryki: napięcie GPU, napięcie CPU (VID, tylko Intel, wymaga PawnIO i administratora) i licznik błędów
+  sprzętowych WHEA od startu programu. Są też w raporcie z nagrania.
+- Informacje o wersji w pliku exe (Właściwości → Szczegóły).
+- Nowe pola w `config.toml`: `groups`, `group_margin`, `preview_compact`, `guide_seen`, `game_layouts`, `disabled_games`,
+  `games` oraz `anchor` karty. Karty ze starszych plików zostają tam, gdzie były.
+### Zmienione
+- Podgląd wygląda jak monitor: ramka, podstawka, podpis z rozdzielczością i tapeta pulpitu w tle. „Duże karty” skraca puste
+  miejsce, żeby karty były czytelne.
+- Ustawienia karty są w panelu bocznym zamiast w wyskakującym oknie. „Anuluj” zastępuje cofanie.
+- Podczas przeciągania przyciąganie wyłącza Shift (wcześniej Alt).
+- Obciążenie GPU jako dodatkowa metryka nie zmienia koloru - wysokie obciążenie w grze to normalna praca.
+- Znacznik `REC` schodzi pod karty stojące na środku górnej krawędzi.
+
 ## [0.10.0] - 2026-12-22
 ### Dodane
 - **Nagrywanie sesji z raportem HTML.** Start i stop skrótem `Ctrl+Shift+F9` (do zmiany w „Ogólne”), z menu

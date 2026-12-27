@@ -28,6 +28,8 @@ fn values_at(t: f32) -> [(Metric, f32); Metric::ALL.len()] {
         (Metric::CpuTemp, 61.0 + 4.0 * wave(t, 3.0)),
         (Metric::CpuClock, 5280.0 + 60.0 * wave(t, 4.0)),
         (Metric::CpuPower, 96.0 + 18.0 * wave(t, 5.0)),
+        (Metric::CpuVoltage, 1232.0 + 14.0 * wave(t, 26.0)),
+        (Metric::WheaErrors, 0.0),
         (Metric::GpuLoad, 93.0 + 5.0 * wave(t, 6.0)),
         (Metric::GpuTemp, 64.0 + 2.0 * wave(t, 7.0)),
         (Metric::GpuHotspot, 76.0 + 3.0 * wave(t, 8.0)),
@@ -35,6 +37,7 @@ fn values_at(t: f32) -> [(Metric, f32); Metric::ALL.len()] {
         (Metric::GpuClock, 2790.0 + 35.0 * wave(t, 10.0)),
         (Metric::GpuMemClock, 10501.0),
         (Metric::GpuPower, 248.0 + 22.0 * wave(t, 11.0)),
+        (Metric::GpuVoltage, 985.0 + 10.0 * wave(t, 27.0)),
         (Metric::GpuFan, 54.0 + 3.0 * wave(t, 12.0)),
         (Metric::VramUsage, VRAM_USED_MB / VRAM_TOTAL_MB * 100.0),
         (Metric::Fps, fps),
@@ -50,6 +53,7 @@ fn values_at(t: f32) -> [(Metric, f32); Metric::ALL.len()] {
         (Metric::DiskWrite, (6.0 + 5.0 * wave(t, 22.0)).max(0.0)),
         (Metric::DiskActive, (22.0 + 15.0 * wave(t, 23.0)).max(0.0)),
         (Metric::NetDown, (310.0 + 140.0 * wave(t, 24.0)).max(0.0)),
+        (Metric::Status, 0.0),
         (Metric::NetUp, (4.5 + 2.0 * wave(t, 25.0)).max(0.0)),
     ]
 }

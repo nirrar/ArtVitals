@@ -27,6 +27,8 @@ pub struct GpuReading {
     pub clock_mhz: Option<f32>,
     pub memory_clock_mhz: Option<f32>,
     pub power_w: Option<f32>,
+    /// Napiecie rdzenia (mV).
+    pub voltage_mv: Option<f32>,
     pub fan_pct: Option<f32>,
     /// Obroty wentylatora (RPM) - NVAPI/ADL/IGCL, jesli dostepne.
     pub fan_rpm: Option<f32>,
@@ -97,6 +99,7 @@ impl NvidiaGpu {
             memory_clock_mhz: device.clock_info(Clock::Memory).ok().map(|c| c as f32),
             // NVML podaje moc w miliwatach.
             power_w: device.power_usage().ok().map(|mw| mw as f32 / 1000.0),
+            voltage_mv: self.nvapi.as_ref().and_then(|n| n.read_voltage_mv()),
             fan_pct: device.fan_speed(0).ok().map(|f| f as f32),
             fan_rpm,
             vram_used_mb: memory.as_ref().map(|m| m.used as f32 / MB),

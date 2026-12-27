@@ -25,6 +25,8 @@ pub enum Device {
     Storage,
     /// Siec (pobieranie, wysylanie) - wybrana karta albo suma kart fizycznych.
     Network,
+    /// Ocena calego komputera (karta "Status").
+    System,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -34,6 +36,10 @@ pub enum Metric {
     CpuTemp,
     CpuClock,
     CpuPower,
+    /// Napiecie rdzenia zadane przez procesor (VID), mV.
+    CpuVoltage,
+    /// Bledy sprzetowe WHEA od startu programu (CPU, RAM, PCIe).
+    WheaErrors,
     GpuLoad,
     GpuTemp,
     GpuHotspot,
@@ -41,6 +47,8 @@ pub enum Metric {
     GpuClock,
     GpuMemClock,
     GpuPower,
+    /// Napiecie rdzenia GPU, mV.
+    GpuVoltage,
     GpuFan,
     VramUsage,
     Fps,
@@ -58,14 +66,18 @@ pub enum Metric {
     DiskActive,
     NetDown,
     NetUp,
+    /// Liczba wykrytych problemow (`health::problems`) - tylko dla karty "Status".
+    Status,
 }
 
 impl Metric {
-    pub const ALL: [Metric; 26] = [
+    pub const ALL: [Metric; 30] = [
         Metric::CpuLoad,
         Metric::CpuTemp,
         Metric::CpuClock,
         Metric::CpuPower,
+        Metric::CpuVoltage,
+        Metric::WheaErrors,
         Metric::GpuLoad,
         Metric::GpuTemp,
         Metric::GpuHotspot,
@@ -73,6 +85,7 @@ impl Metric {
         Metric::GpuClock,
         Metric::GpuMemClock,
         Metric::GpuPower,
+        Metric::GpuVoltage,
         Metric::GpuFan,
         Metric::VramUsage,
         Metric::Fps,
@@ -88,6 +101,7 @@ impl Metric {
         Metric::DiskActive,
         Metric::NetDown,
         Metric::NetUp,
+        Metric::Status,
     ];
 
     /// Pozycja w `ALL` - indeks w tablicach odczytow czujnikow.
@@ -102,12 +116,18 @@ impl Metric {
 
     pub fn device(self) -> Device {
         match self {
-            Metric::CpuLoad | Metric::CpuTemp | Metric::CpuClock | Metric::CpuPower => Device::Cpu,
+            Metric::CpuLoad
+            | Metric::CpuTemp
+            | Metric::CpuClock
+            | Metric::CpuPower
+            | Metric::CpuVoltage
+            | Metric::WheaErrors => Device::Cpu,
             Metric::Fps | Metric::FpsAvg | Metric::FpsLow1 | Metric::FpsLow01 | Metric::FrameTime => Device::Game,
             Metric::RamUsage | Metric::RamUsed => Device::Memory,
             Metric::FanSpeed => Device::Cooling,
             Metric::DiskRead | Metric::DiskWrite | Metric::DiskActive => Device::Storage,
             Metric::NetDown | Metric::NetUp => Device::Network,
+            Metric::Status => Device::System,
             _ => Device::Gpu,
         }
     }
@@ -118,6 +138,8 @@ impl Metric {
             Metric::CpuTemp => tr("Temperatura CPU", "CPU temperature"),
             Metric::CpuClock => tr("Zegar CPU", "CPU clock"),
             Metric::CpuPower => tr("Pobór mocy CPU", "CPU power"),
+            Metric::CpuVoltage => tr("Napięcie CPU (VID)", "CPU voltage (VID)"),
+            Metric::WheaErrors => tr("Błędy sprzętowe (WHEA)", "Hardware errors (WHEA)"),
             Metric::GpuLoad => tr("Obciążenie GPU", "GPU load"),
             Metric::GpuTemp => tr("Temperatura GPU", "GPU temperature"),
             Metric::GpuHotspot => tr("Hotspot GPU", "GPU hotspot"),
@@ -125,6 +147,7 @@ impl Metric {
             Metric::GpuClock => tr("Zegar GPU", "GPU clock"),
             Metric::GpuMemClock => tr("Zegar pamięci GPU", "GPU memory clock"),
             Metric::GpuPower => tr("Pobór mocy GPU", "GPU power"),
+            Metric::GpuVoltage => tr("Napięcie GPU", "GPU voltage"),
             Metric::GpuFan => tr("Wentylator GPU", "GPU fan"),
             Metric::VramUsage => tr("Zajętość VRAM", "VRAM usage"),
             Metric::Fps => "FPS",
@@ -140,6 +163,7 @@ impl Metric {
             Metric::DiskActive => tr("Aktywność dysku", "Disk activity"),
             Metric::NetDown => tr("Pobieranie (sieć)", "Network download"),
             Metric::NetUp => tr("Wysyłanie (sieć)", "Network upload"),
+            Metric::Status => tr("Status komputera", "System status"),
         }
     }
 
@@ -150,6 +174,8 @@ impl Metric {
             Metric::CpuTemp => "CPU TEMP",
             Metric::CpuClock => "CPU CLK",
             Metric::CpuPower => "CPU PWR",
+            Metric::CpuVoltage => "CPU VID",
+            Metric::WheaErrors => "WHEA",
             Metric::GpuLoad => "GPU",
             Metric::GpuTemp => "GPU TEMP",
             Metric::GpuHotspot => "HOTSPOT",
@@ -157,6 +183,7 @@ impl Metric {
             Metric::GpuClock => "GPU CLK",
             Metric::GpuMemClock => "MEM CLK",
             Metric::GpuPower => "GPU PWR",
+            Metric::GpuVoltage => "GPU VOLT",
             Metric::GpuFan => "FAN",
             Metric::VramUsage => "VRAM",
             Metric::Fps => "FPS",
@@ -172,6 +199,7 @@ impl Metric {
             Metric::DiskActive => "DISK",
             Metric::NetDown => "DOWN",
             Metric::NetUp => "UP",
+            Metric::Status => "STATUS",
         }
     }
 
@@ -180,7 +208,8 @@ impl Metric {
             Metric::CpuTemp | Metric::GpuTemp | Metric::GpuHotspot | Metric::GpuMemTemp => "°C",
             Metric::CpuClock | Metric::GpuClock | Metric::GpuMemClock => " MHz",
             Metric::CpuPower | Metric::GpuPower => " W",
-            Metric::Fps | Metric::FpsAvg | Metric::FpsLow1 | Metric::FpsLow01 => "",
+            Metric::CpuVoltage | Metric::GpuVoltage => " mV",
+            Metric::Fps | Metric::FpsAvg | Metric::FpsLow1 | Metric::FpsLow01 | Metric::WheaErrors | Metric::Status => "",
             Metric::FrameTime => " ms",
             Metric::RamUsed => " GB",
             Metric::FanSpeed => " RPM",
@@ -202,6 +231,10 @@ impl Metric {
             Metric::GpuMemClock => (0.0, 16000.0),
             Metric::CpuPower => (0.0, 300.0),
             Metric::GpuPower => (0.0, 450.0),
+            // Ponizej 500 mV uklady nie pracuja - wezszy zakres lepiej pokazuje wahania.
+            Metric::CpuVoltage => (500.0, 1600.0),
+            Metric::GpuVoltage => (500.0, 1200.0),
+            Metric::WheaErrors | Metric::Status => (0.0, 10.0),
             Metric::Fps | Metric::FpsAvg | Metric::FpsLow1 | Metric::FpsLow01 => (0.0, 240.0),
             Metric::FrameTime => (0.0, 50.0),
             // Skala stala (typowy PC do gier); wykres i tak pokazuje zmiany, procent jest w RamUsage.
@@ -215,9 +248,19 @@ impl Metric {
         }
     }
 
-    /// Czy metryka ma progi kolorow (zegary nie maja - wysoki zegar to nic zlego).
+    /// Czy metryka ma progi kolorow (zegary i napiecia nie maja - "za wysoko" zalezy od ukladu).
     pub fn has_thresholds(self) -> bool {
-        !matches!(self, Metric::CpuClock | Metric::GpuClock | Metric::GpuMemClock | Metric::RamUsed | Metric::FanSpeed)
+        !matches!(
+            self,
+            Metric::CpuClock
+                | Metric::GpuClock
+                | Metric::GpuMemClock
+                | Metric::CpuVoltage
+                | Metric::GpuVoltage
+                | Metric::RamUsed
+                | Metric::FanSpeed
+                | Metric::Status
+        )
             && !self.is_throughput()
     }
 
@@ -243,6 +286,8 @@ impl Metric {
             Metric::GpuMemTemp => (90.0, 100.0),
             Metric::CpuPower => (150.0, 220.0),
             Metric::GpuPower => (250.0, 320.0),
+            // Stabilny komputer nie zglasza zadnych bledow - juz pierwszy jest krytyczny.
+            Metric::WheaErrors => (1.0, 1.0),
             Metric::GpuFan => (80.0, 95.0),
             Metric::VramUsage => (80.0, 95.0),
             // FPS: ostrzezenie ponizej pierwszej wartosci, krytyczny ponizej drugiej.
@@ -257,12 +302,15 @@ impl Metric {
             Metric::CpuClock
             | Metric::GpuClock
             | Metric::GpuMemClock
+            | Metric::CpuVoltage
+            | Metric::GpuVoltage
             | Metric::RamUsed
             | Metric::FanSpeed
             | Metric::DiskRead
             | Metric::DiskWrite
             | Metric::NetDown
-            | Metric::NetUp => {
+            | Metric::NetUp
+            | Metric::Status => {
                 let (_, max) = self.range();
                 (max * 2.0, max * 2.0)
             }

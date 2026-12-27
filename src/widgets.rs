@@ -15,6 +15,7 @@ use eframe::egui::{
 };
 
 use crate::config::{self, ExtraChart, SEPARATE_CHART_HEIGHT, WidgetConfig, WidgetFooter, WidgetIcon, WidgetKind};
+use crate::health;
 use crate::i18n::tr;
 use crate::metrics::{Device, Metric};
 use crate::sensors::SensorData;
@@ -25,6 +26,7 @@ const PLOT_FILL: Color32 = Color32::from_rgb(8, 16, 28);
 const TEXT_PRIMARY: Color32 = Color32::from_rgb(236, 242, 250);
 const TEXT_MUTED: Color32 = Color32::from_rgb(140, 158, 182);
 const WARN_COLOR: Color32 = Color32::from_rgb(255, 196, 64);
+const OK_COLOR: Color32 = Color32::from_rgb(120, 226, 84);
 const CRIT_COLOR: Color32 = Color32::from_rgb(255, 72, 72);
 
 /// Wartosci gotowe do narysowania (ewentualnie juz animowane przez wywolujacego).
@@ -87,6 +89,10 @@ fn alpha(color: Color32, opacity: f32) -> Color32 {
 /// Kolor dodatkowej metryki - wg jej domyslnych progow (karta ma progi tylko dla glownej).
 fn extra_color(metric: Metric, value: Option<f32>) -> Color32 {
     let Some(v) = value else { return TEXT_MUTED };
+    // Pelne obciazenie GPU to normalna praca gry, a dodatkowa metryka nie ma wlasnych progow do zmiany.
+    if metric == Metric::GpuLoad {
+        return TEXT_PRIMARY;
+    }
     let (warn, crit) = metric.default_thresholds();
     let sign = if metric.higher_is_worse() { 1.0 } else { -1.0 };
     let (v, warn, crit) = (v * sign, warn * sign, crit * sign);
@@ -262,8 +268,32 @@ pub fn paint_widget(pc: &PaintContext<'_>, rect: Rect, widget: &WidgetConfig, va
         WidgetKind::Gauge => paint_gauge_card(pc, inner, widget, values, scale, text),
         WidgetKind::Bar => paint_bar_card(pc, inner, widget, values, scale, text),
         WidgetKind::Fans => paint_fans_card(pc, inner, widget, values, scale, text),
+        WidgetKind::Status => paint_status_card(pc, inner, text),
         WidgetKind::Strip => {}
     }
+}
+
+/// Karta "Status": kolorowy znak z ocena, a pod nia kolejny problem albo to, co ogranicza FPS.
+fn paint_status_card(pc: &PaintContext<'_>, rect: Rect, text: f32) {
+    let op = pc.opacity;
+    let problems = health::problems(pc.data);
+    let (color, glyph, headline) = match problems.first() {
+        None => (OK_COLOR, crate::icons::CHECK, tr("Wszystko OK", "All good").to_owned()),
+        Some(p) => (if p.critical { CRIT_COLOR } else { WARN_COLOR }, crate::icons::WARNING, p.text.clone()),
+    };
+    let detail = match problems.len() {
+        0 | 1 => health::limited_by(pc.data).unwrap_or(tr("FPS nie jest mierzony", "FPS isn't measured")).to_owned(),
+        2 => problems[1].text.clone(),
+        n => format!("{}  +{}", problems[1].text, n - 2),
+    };
+    let painter = pc.painter.with_clip_rect(rect.expand(2.0));
+    let icon = 26.0 * text;
+    let center = pos2(rect.left() + icon * 0.5, rect.center().y);
+    painter.circle_filled(center, icon * 0.5, alpha(color, op * 0.22));
+    painter.text(center, Align2::CENTER_CENTER, glyph, FontId::new(15.0 * text, crate::icons::icon_family()), alpha(color, op));
+    let x = rect.left() + icon + 8.0 * text;
+    painter.text(pos2(x, center.y - 7.5 * text), Align2::LEFT_CENTER, headline, FontId::proportional(14.5 * text), alpha(color, op));
+    painter.text(pos2(x, center.y + 8.5 * text), Align2::LEFT_CENTER, detail, FontId::proportional(10.0 * text), alpha(TEXT_MUTED, op));
 }
 
 /// Margines z lewej i prawej paska kompaktowego (ulamek czcionki).

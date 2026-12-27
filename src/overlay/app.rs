@@ -15,21 +15,24 @@ use eframe::egui::{self, Color32, CornerRadius, Id, Rect, ThemePreference, Viewp
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use super::groups;
 use super::hotkey::{HotkeySlot, Hotkeys};
 use super::tray::{Tray, TrayCommand};
 use crate::single_instance::InstanceGuard;
 use super::win32::{LayeredFix, fix_overlay_window, keep_on_top};
 use super::watcher::ConfigWatcher;
-use crate::config::{self, Config, PanelTheme, WidgetConfig, WidgetKind, default_accent, default_icon};
+use crate::config::{self, Anchor, Config, PanelTheme, WidgetConfig, WidgetKind, default_accent, default_icon};
 use crate::i18n::tr;
 use crate::metrics::Metric;
 use crate::recording::{self, Status};
-use crate::sensors::SensorHub;
+use crate::sensors::{SensorHub, fps};
 use crate::widgets::{self, PaintContext, WidgetValues};
 
 const AUTOSAVE_DELAY: Duration = Duration::from_millis(600);
 /// Jak dlugo widac komunikat o zapisanym nagraniu.
 const NOTICE_DURATION: Duration = Duration::from_secs(8);
+/// Co ile sprawdzac, czy uruchomiono gre z wlasnym ukladem kart.
+const GAME_CHECK_INTERVAL: Duration = Duration::from_secs(1);
 /// Co ile sprawdzac, czy overlay nie wyladowal pod gra.
 const ON_TOP_CHECK_INTERVAL: Duration = Duration::from_millis(500);
 
@@ -63,6 +66,9 @@ pub struct OverlayApp {
     pub(super) status: Option<(String, bool)>,
     /// Komunikat o nagraniu na gorze overlaya (tresc, czy blad, od kiedy).
     notice: Option<(String, bool, Instant)>,
+    /// Ostatnio wykryta gra: (PID, plik exe); zostaje do jej zamkniecia, takze po Alt+Tab.
+    pub(super) running_game: Option<(u32, String)>,
+    last_game_check: Instant,
     window_fitted: bool,
     /// Obszar monitora w punktach - uklad wspolrzednych kart.
     pub(super) screen: Rect,
@@ -112,6 +118,8 @@ impl OverlayApp {
             last_saved_text,
             status,
             notice: None,
+            running_game: None,
+            last_game_check: Instant::now(),
             window_fitted: false,
             screen: Rect::from_min_size(egui::Pos2::ZERO, vec2(1920.0, 1080.0)),
             #[cfg(debug_assertions)]
@@ -185,12 +193,12 @@ impl OverlayApp {
             apply_style(ctx, new_config.panel_theme);
         }
         self.sensors.set_timing(new_config.sensor_timing());
+        let game = self.config.active_game().map(str::to_owned);
         self.config = new_config;
         // Globalna skala tekstu musi pasowac do wczytanej/przywroconej konfiguracji.
         self.config.sanitize();
-        if self.settings.selected.is_some_and(|id| !self.config.widgets.iter().any(|w| w.id == id)) {
-            self.settings.selected = None;
-        }
+        self.show_layout(ctx, game.as_deref());
+        self.drop_stale_selection();
     }
 
     pub(super) fn set_panel_theme(&mut self, ctx: &egui::Context, theme: PanelTheme) {
@@ -204,7 +212,66 @@ impl OverlayApp {
         self.mark_dirty();
     }
 
+    /// Pokazuje uklad gry albo glowny (`None`); karty z szablonu dopasowuje do tresci.
+    pub(super) fn show_layout(&mut self, ctx: &egui::Context, game: Option<&str>) {
+        if self.config.active_game() == game {
+            return;
+        }
+        if self.config.show_layout(game) {
+            self.fit_all_strips(ctx);
+            self.config.mark_pristine();
+        }
+        // Cofanie dotyczy jednego ukladu - krok z innego podmienilby wszystkie karty.
+        self.settings.history = Default::default();
+        self.settings.preset = None;
+        self.settings.deselect();
+        log::info!("Uklad kart: {}", game.unwrap_or("glowny"));
+    }
+
+    pub(super) fn fit_all_strips(&mut self, ctx: &egui::Context) {
+        let strips: Vec<u64> = self.config.widgets.iter().filter(|w| w.kind == WidgetKind::Strip).map(|w| w.id).collect();
+        for id in strips {
+            self.fit_strip(ctx, id);
+        }
+    }
+
+    /// Wykrywa uruchomiona gre i przelacza uklad. Nie korzysta z pomiaru FPS, wiec dziala bez administratora.
+    fn follow_running_game(&mut self, ctx: &egui::Context) {
+        if self.last_game_check.elapsed() >= GAME_CHECK_INTERVAL {
+            self.last_game_check = Instant::now();
+            let previous = self.running_game.clone();
+            if self.running_game.as_ref().is_some_and(|(pid, _)| !fps::process_running(*pid)) {
+                self.running_game = None;
+            }
+            if let Some(pid) = fps::foreground_pid()
+                && pid != std::process::id()
+                && self.running_game.as_ref().is_none_or(|(running, _)| *running != pid)
+                && let Some(exe) = fps::process_exe_name(pid)
+            {
+                let known = |exe: &str| self.config.game_for_exe(exe).is_some();
+                // Inny program na pelnym ekranie (np. film) nie zastepuje dzialajacej gry z ukladem.
+                let keep = self.running_game.as_ref().is_some_and(|(_, running)| known(running));
+                if known(&exe) || (!keep && fps::has_game_window(pid)) {
+                    self.running_game = Some((pid, exe));
+                }
+            }
+            if self.running_game != previous {
+                self.settings.layout_pick = None;
+            }
+        }
+        if self.settings.is_dragging() {
+            return;
+        }
+        let detected = || {
+            let (_, exe) = self.running_game.as_ref().filter(|_| self.config.game_layouts)?;
+            self.config.game_for_exe(exe).filter(|game| !self.config.disabled_games.contains(game))
+        };
+        let wanted = self.settings.layout_pick.clone().unwrap_or_else(detected);
+        self.show_layout(ctx, wanted.as_deref());
+    }
+
     pub(super) fn close_settings(&mut self) {
+        self.cancel_drag();
         self.settings_open = false;
         self.settings.reset_interaction();
         if self.dirty_since.is_some() {
@@ -333,7 +400,17 @@ impl OverlayApp {
         ctx.request_repaint_after(Duration::from_millis(500));
         let galley = painter.layout_no_wrap(text, egui::FontId::proportional(14.0 * config::text_scale()), Color32::WHITE);
         let size = galley.size() + vec2(42.0, 14.0);
-        let rect = Rect::from_min_size(pos2(self.screen.center().x - size.x * 0.5, 12.0), size);
+        let mut rect = Rect::from_min_size(pos2(self.screen.center().x - size.x * 0.5, 12.0), size);
+        if self.config.overlay_visible {
+            // Znacznik schodzi pod karty stojace na srodku gornej krawedzi.
+            let mut cards: Vec<Rect> = self.config.widgets.iter().map(groups::widget_rect).collect();
+            cards.sort_by(|a, b| a.top().total_cmp(&b.top()));
+            for card in cards {
+                if card.intersects(rect) && card.bottom() + 8.0 + size.y < self.screen.bottom() {
+                    rect = rect.translate(vec2(0.0, card.bottom() + 8.0 - rect.top()));
+                }
+            }
+        }
         painter.rect_filled(rect, size.y * 0.5, Color32::from_rgba_unmultiplied(14, 20, 34, 225));
         painter.circle_filled(pos2(rect.left() + 18.0, rect.center().y), 5.0, dot);
         painter.galley(pos2(rect.left() + 30.0, rect.center().y - galley.size().y * 0.5), galley, Color32::WHITE);
@@ -383,8 +460,9 @@ impl OverlayApp {
                     copy.pinned = false;
                     let moved = Rect::from_min_size(pos2(copy.pos[0] + 16.0, copy.pos[1] + 16.0), copy.size.into());
                     copy.pos = clamp_to_screen(moved, self.screen).min.into();
-                    self.settings.selected = Some(copy.id);
-                    self.config.widgets.push(copy);
+                    self.settings.select_card(copy.id);
+                    // W grupie kopia staje zaraz za oryginalem.
+                    self.config.widgets.insert(i + 1, copy);
                 }
             }
             WidgetAction::BringToFront(id) => {
@@ -416,8 +494,15 @@ impl OverlayApp {
                 }
                 let rect = Rect::from_min_size(widget.pos.into(), widget.size.into());
                 widget.pos = clamp_to_screen(rect, self.screen).min.into();
+                // Do ostatnio uzywanej grupy; gdy sa tylko karty dowolne, nowa tez jest dowolna.
+                let widgets = &self.config.widgets;
+                widget.anchor = match widgets.iter().rev().find(|w| w.anchor != Anchor::Free) {
+                    Some(last) => last.anchor,
+                    None if widgets.is_empty() => Anchor::TopLeft,
+                    None => Anchor::Free,
+                };
                 self.config.widgets.push(widget);
-                self.settings.selected = Some(id);
+                self.settings.select_card(id);
             }
         }
         self.mark_dirty();
@@ -536,12 +621,14 @@ impl eframe::App for OverlayApp {
         }
         self.poll_recording();
         self.reload_if_changed(ctx);
+        self.follow_running_game(ctx);
         #[cfg(debug_assertions)]
         self.run_doc_shots(ctx);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        groups::arrange(&mut self.config, self.screen);
         #[cfg(debug_assertions)]
         let hidden_for_shots = self.doc_shots.as_ref().is_some_and(|s| s.hide_overlay);
         #[cfg(not(debug_assertions))]

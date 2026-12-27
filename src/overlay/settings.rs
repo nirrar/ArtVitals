@@ -1,45 +1,39 @@
 //! Okno konfiguracji (zwykle okno na pulpicie, poza gra).
 //!
-//! Ekran glowny: po lewej podglad monitora (powiekszanie kolkiem/przyciskami,
-//! przesuwanie widoku przeciaganiem tla), po prawej czysta lista w grupach:
-//! karty, dodawanie karty, ustawienia, czujniki.
-//! Wybranie pozycji (albo dwuklik karty na podgladzie) otwiera wyskakujace okno
-//! nad rozmytym tlem; na gorze okna jest zywy podglad konfigurowanej karty.
-//! Na podgladzie ekranu karty mozna przeciagac (przyciaganie do siatki, krawedzi
-//! ekranu i innych kart), zmieniac im rozmiar uchwytem w rogu i przypinac.
-//! Wspolrzedne kart sa zawsze w punktach ekranu - `egui::Scene` sam przelicza powiekszenie.
+//! Po lewej podglad monitora z przeciaganiem kart (`canvas`), po prawej panel (`panel`): uklady, lista
+//! kart i ustawienia zaznaczonej karty albo grupy. Dodawanie karty z pelnej listy, ustawienia ogolne
+//! i czujniki otwieraja sie w wyskakujacym oknie nad rozmytym tlem.
+//! Zmiany dzialaja od razu; cofanie kart i grup - `history` (Ctrl+Z).
 
 use std::time::{Duration, Instant};
 
 use eframe::egui::{
-    self, Color32, CornerRadius, CursorIcon, Event, FontId, Frame, Id, Key, Margin, Mesh, Modifiers, Pos2, Rect,
-    RichText, Sense, Stroke, StrokeKind, Vec2, ViewportBuilder, ViewportId, pos2, vec2,
+    self, Color32, CornerRadius, CursorIcon, Event, FontId, Frame, Id, Key, Margin, Modifiers, Rect, RichText,
+    Sense, Stroke, StrokeKind, Vec2, ViewportBuilder, ViewportId, vec2,
 };
 
 use super::app::{OverlayApp, WidgetAction, clamp_to_screen};
 use super::blur::BackdropBlur;
-use super::screenshot;
+use super::canvas::{Drag, PreviewView};
+use super::groups;
+use super::history::History;
 use super::hotkey::{HotkeySlot, hotkey_parts, hotkey_string, selectable_keys, split_hotkey};
-use super::layout::{Guide, SnapSettings, snap_move, snap_resize};
+use super::layout::Guide;
 use super::ui_kit::{self, Leading, Palette, SheetButton};
-use crate::config::{
-    self, Config, ExtraChart, PanelTheme, WidgetConfig, WidgetFooter, WidgetIcon, WidgetKind, default_accent,
-    default_icon,
-};
 use crate::autostart;
+use crate::config::{
+    self, Anchor, Config, ExtraChart, LayoutPreset, PanelTheme, WidgetConfig, WidgetFooter, WidgetIcon, WidgetKind,
+    default_accent, default_icon,
+};
 use crate::i18n::{LanguageSetting, tr};
 use crate::metrics::{Device, Metric};
-use crate::recording::{self, Status};
 use crate::widgets;
 
-const RESIZE_HANDLE: f32 = 14.0;
-const GUIDE_COLOR: Color32 = Color32::from_rgb(0, 214, 255);
-const SIDEBAR_WIDTH: f32 = 340.0;
+const SIDEBAR_WIDTH: f32 = 380.0;
 /// Szerokosc wyskakujacego okna: ~40% okna programu, nie mniej niz `SHEET_MIN_WIDTH`.
 const SHEET_WIDTH_RATIO: f32 = 0.4;
 const SHEET_MIN_WIDTH: f32 = 460.0;
-const TOAST_DURATION: Duration = Duration::from_secs(5);
-const ZOOM_STEP: f32 = 1.25;
+pub(super) const TOAST_DURATION: Duration = Duration::from_secs(5);
 /// Tytul okna konfiguracji - po nim `win32::capture_window` odnajduje okno do zrzutu.
 /// Zalezy od jezyka; egui zmienia tytul okna po zmianie jezyka.
 pub(super) fn settings_title() -> &'static str {
@@ -61,26 +55,9 @@ pub fn viewport_id() -> ViewportId {
     ViewportId::from_hash_of("art_vitals_settings")
 }
 
-#[derive(Clone, Copy, PartialEq)]
-enum DragMode {
-    Move,
-    Resize,
-}
-
-struct DragState {
-    id: u64,
-    mode: DragMode,
-    /// Prostokat karty (w punktach ekranu) w chwili zlapania.
-    start: Rect,
-    /// Suma przesuniec - przyciaganie liczone od pozycji startowej,
-    /// zeby magnes nie "zjadal" drobnych ruchow myszy.
-    delta: Vec2,
-}
-
 /// Co jest konfigurowane w wyskakujacym oknie.
 #[derive(Clone, Copy, PartialEq)]
-enum Sheet {
-    Widget(u64),
+pub(super) enum Sheet {
     AddWidget,
     General,
     Sensors,
@@ -88,28 +65,36 @@ enum Sheet {
 
 pub struct SettingsState {
     pub selected: Option<u64>,
-    drag: Option<DragState>,
-    guides: Vec<Guide>,
+    /// Zaznaczona grupa kart (wyklucza sie z `selected`).
+    pub(super) selected_group: Option<Anchor>,
+    pub(super) drag: Option<Drag>,
+    pub(super) guides: Vec<Guide>,
+    pub(super) history: History,
+    /// Biezacy krok przewodnika (`guide`).
+    pub(super) guide: Option<usize>,
+    /// Ostatnio ustawiony gotowy uklad - panel pokazuje do niego podpowiedz.
+    pub(super) preset: Option<LayoutPreset>,
+    /// Uklad wybrany recznie do edycji (`Some(None)` = glowny); `None` = wedlug uruchomionej gry.
+    pub(super) layout_pick: Option<Option<String>>,
+    /// Polozenie monitora i panelu z ostatniej klatki - do podswietlenia w przewodniku.
+    pub(super) monitor_rect: Option<Rect>,
+    pub(super) sidebar_rect: Option<Rect>,
     recording_hotkey: Option<HotkeySlot>,
     /// Skroty ukladane "z klockow" (modyfikatory + klawisz), osobno dla kazdego skrotu.
     hotkey_drafts: [Option<(Modifiers, Option<Key>)>; HotkeySlot::ALL.len()],
-    sheet: Option<Sheet>,
+    pub(super) sheet: Option<Sheet>,
     blur: BackdropBlur,
     /// Stan powiekszenia i przesuniecia podgladu ekranu.
-    view: PreviewView,
+    pub(super) view: PreviewView,
     add_metric: Metric,
     add_kind: WidgetKind,
-    toast: Option<(String, bool, Instant)>,
-    /// Prostokat podgladu z poprzedniej klatki - do wyliczenia procentu powiekszenia.
-    last_stage: Option<Rect>,
+    pub(super) toast: Option<(String, bool, Instant)>,
     /// Licznik otwarc okna - nowe id przewijania przy kazdym otwarciu, zeby okno startowalo od gory.
     sheet_generation: u64,
-    /// Stan karty z chwili otwarcia okna edycji - "Anuluj" go przywraca.
-    edit_snapshot: Option<WidgetConfig>,
     /// Cala konfiguracja z chwili otwarcia ustawien ogolnych - "Anuluj" ja przywraca.
     general_snapshot: Option<Config>,
-    /// Wczytany zrzut z gry: (nazwa pliku z konfiguracji, tekstura). Nazwa bez tekstury = blad odczytu.
-    background: Option<(String, Option<egui::TextureHandle>)>,
+    /// Wczytane tlo podgladu: (nazwa pliku z konfiguracji, pusta = tapeta; tekstura albo brak obrazu).
+    pub(super) background: Option<(String, Option<egui::TextureHandle>)>,
     /// Jednorazowe przewiniecie okna edycji karty do sekcji paska kompaktowego (zrzuty do README).
     pub(super) scroll_to_strip_section: bool,
     /// Ostatnio odczytany stan autostartu (`None` - jeszcze nie odczytany).
@@ -122,8 +107,15 @@ impl Default for SettingsState {
     fn default() -> Self {
         Self {
             selected: None,
+            selected_group: None,
             drag: None,
             guides: Vec::new(),
+            history: History::default(),
+            guide: None,
+            preset: None,
+            layout_pick: None,
+            monitor_rect: None,
+            sidebar_rect: None,
             recording_hotkey: None,
             hotkey_drafts: [None; HotkeySlot::ALL.len()],
             sheet: None,
@@ -132,9 +124,7 @@ impl Default for SettingsState {
             add_metric: Metric::CpuLoad,
             add_kind: WidgetKind::Graph,
             toast: None,
-            last_stage: None,
             sheet_generation: 0,
-            edit_snapshot: None,
             general_snapshot: None,
             background: None,
             scroll_to_strip_section: false,
@@ -150,21 +140,34 @@ impl SettingsState {
     }
 
     pub fn reset_interaction(&mut self) {
-        self.drag = None;
         self.guides.clear();
+        self.layout_pick = None;
         self.recording_hotkey = None;
         self.sheet = None;
         self.blur.clear();
     }
 
-    /// Otwiera okno edycji karty (narzedzie do zrzutow w buildzie debug).
-    #[cfg(debug_assertions)]
-    pub(super) fn open_widget_sheet(&mut self, id: u64) {
+    pub(super) fn select_card(&mut self, id: u64) {
         self.selected = Some(id);
-        self.open_sheet(Sheet::Widget(id));
+        self.selected_group = None;
     }
 
-    fn open_sheet(&mut self, sheet: Sheet) {
+    pub(super) fn select_group(&mut self, anchor: Anchor) {
+        self.selected = None;
+        self.selected_group = Some(anchor);
+    }
+
+    pub(super) fn deselect(&mut self) {
+        self.selected = None;
+        self.selected_group = None;
+    }
+
+    /// Czy podglad reaguje na mysz i klawiature (nie zaslania go okno ani przewodnik).
+    pub(super) fn canvas_active(&self) -> bool {
+        self.sheet.is_none() && self.guide.is_none()
+    }
+
+    pub(super) fn open_sheet(&mut self, sheet: Sheet) {
         if sheet == Sheet::General {
             // Zadanie mogl zmienic ktos inny (Harmonogram zadan) - odczyt przy kazdym otwarciu.
             self.autostart = None;
@@ -179,7 +182,6 @@ impl SettingsState {
 
     fn close_sheet(&mut self) {
         self.sheet = None;
-        self.edit_snapshot = None;
         self.general_snapshot = None;
         self.recording_hotkey = None;
         self.blur.clear();
@@ -207,19 +209,23 @@ impl OverlayApp {
         if let Some((message, is_error)) = self.status.take() {
             self.settings.toast = Some((message, is_error, Instant::now()));
         }
-        if self.settings.sheet.is_none() {
+        if !self.config.guide_seen && self.settings.guide.is_none() {
+            self.start_guide();
+        }
+        if self.settings.canvas_active() {
             self.handle_canvas_keyboard(&ctx);
         } else if self.settings.recording_hotkey.is_some() {
             self.handle_hotkey_recording(&ctx);
         }
 
         let mut actions = Vec::new();
-        egui::Panel::right("sidebar")
+        let sidebar = egui::Panel::right("sidebar")
             .resizable(false)
             .exact_size(SIDEBAR_WIDTH)
             .show_separator_line(false)
             .frame(Frame::new().fill(pal.background).inner_margin(Margin::symmetric(16, 18)))
-            .show(ui, |ui| self.sidebar_ui(ui, &pal));
+            .show(ui, |ui| self.sidebar_ui(ui, &pal, &mut actions));
+        self.settings.sidebar_rect = Some(sidebar.response.rect);
         egui::CentralPanel::default_margins()
             .frame(Frame::new().fill(pal.background).inner_margin(Margin { left: 18, right: 4, top: 18, bottom: 14 }))
             .show(ui, |ui| self.canvas_ui(ui, &pal, &mut actions));
@@ -235,11 +241,6 @@ impl OverlayApp {
         }
 
         for action in actions {
-            if let WidgetAction::Delete(id) = action
-                && self.settings.sheet == Some(Sheet::Widget(id))
-            {
-                self.settings.close_sheet();
-            }
             // Nowy pasek kompaktowy (albo zmiana jego metryki) od razu dostaje szerokosc pod tresc.
             let added_strip = matches!(action, WidgetAction::Add(_, WidgetKind::Strip));
             let fit = match action {
@@ -253,53 +254,91 @@ impl OverlayApp {
                 self.fit_strip(&ctx, id);
             }
         }
+        self.guide_ui(&ctx, &pal);
+
+        // Krok historii dopiero po zakonczonym ruchu: jedno przeciagniecie = jedno cofniecie.
+        if self.settings.drag.is_none() && !ctx.input(|i| i.pointer.any_down()) && !ctx.text_edit_focused() {
+            self.settings.history.observe(&self.config);
+        }
+    }
+
+    /// Po zmianie kart poza panelem (cofniecie, inny uklad) zaznaczenie moze wskazywac nieistniejace.
+    pub(super) fn drop_stale_selection(&mut self) {
+        let widgets = &self.config.widgets;
+        if self.settings.selected.is_some_and(|id| !widgets.iter().any(|w| w.id == id)) {
+            self.settings.selected = None;
+        }
+        if self.settings.selected_group.is_some_and(|anchor| !widgets.iter().any(|w| w.anchor == anchor)) {
+            self.settings.selected_group = None;
+        }
+    }
+
+    pub(super) fn apply_preset(&mut self, ctx: &egui::Context, preset: LayoutPreset) {
+        self.settings.history.observe(&self.config);
+        (self.config.widgets, self.config.groups) = preset.build();
+        self.fit_all_strips(ctx);
+        self.settings.deselect();
+        self.settings.preset = Some(preset);
+        self.mark_dirty();
+        self.status = Some((format!("{} „{}”  ·  {}", tr("Układ", "Setup"), preset.label(), tr("Ctrl+Z przywraca poprzedni", "Ctrl+Z restores the previous one")), false));
     }
 
     // ---------------------------------------------------------------- klawiatura
 
     fn handle_canvas_keyboard(&mut self, ctx: &egui::Context) {
+        if ctx.text_edit_focused() {
+            return;
+        }
+        let (undo, redo) = ctx.input_mut(|i| {
+            let redo = i.consume_key(Modifiers::CTRL | Modifiers::SHIFT, Key::Z) || i.consume_key(Modifiers::CTRL, Key::Y);
+            (i.consume_key(Modifiers::CTRL, Key::Z), redo)
+        });
+        if self.settings.is_dragging() {
+            if ctx.input(|i| i.key_pressed(Key::Escape)) {
+                self.cancel_drag();
+            }
+            return;
+        }
+        if redo {
+            self.redo();
+        } else if undo {
+            self.undo();
+        }
         if ctx.egui_wants_keyboard_input() {
             return;
         }
-        let Some(id) = self.settings.selected else { return };
         if ctx.input(|i| i.key_pressed(Key::Escape)) {
-            self.settings.selected = None;
+            self.settings.deselect();
             return;
         }
-        if ctx.input(|i| i.key_pressed(Key::Enter)) {
-            self.settings.open_sheet(Sheet::Widget(id));
+        let delete = ctx.input(|i| i.key_pressed(Key::Delete));
+        if delete && let Some(anchor) = self.settings.selected_group {
+            self.delete_group(anchor);
             return;
         }
-        if ctx.input(|i| i.key_pressed(Key::Delete)) {
+        let Some(id) = self.settings.selected else { return };
+        if delete {
             self.apply_action(WidgetAction::Delete(id));
             return;
         }
-        let grid = self.config.grid_size;
-        let nudge = ctx.input(|i| {
-            let step = if i.modifiers.shift { grid } else { 1.0 };
-            let mut nudge = Vec2::ZERO;
-            if i.key_pressed(Key::ArrowLeft) {
-                nudge.x -= step;
-            }
-            if i.key_pressed(Key::ArrowRight) {
-                nudge.x += step;
-            }
-            if i.key_pressed(Key::ArrowUp) {
-                nudge.y -= step;
-            }
-            if i.key_pressed(Key::ArrowDown) {
-                nudge.y += step;
-            }
-            nudge
+        let (x, y, shift) = ctx.input(|i| {
+            let axis = |minus, plus| f32::from(u8::from(i.key_pressed(plus))) - f32::from(u8::from(i.key_pressed(minus)));
+            (axis(Key::ArrowLeft, Key::ArrowRight), axis(Key::ArrowUp, Key::ArrowDown), i.modifiers.shift)
         });
-        if nudge != Vec2::ZERO {
-            let screen = self.screen;
-            if let Some(widget) = self.config.widgets.iter_mut().find(|w| w.id == id && !w.pinned) {
-                let rect = Rect::from_min_size(widget.pos.into(), widget.size.into()).translate(nudge);
-                widget.pos = clamp_to_screen(rect, screen).min.into();
-                self.mark_dirty();
-            }
+        if (x, y) == (0.0, 0.0) {
+            return;
         }
+        let screen = self.screen;
+        let step = if shift { self.config.grid_size } else { 1.0 };
+        let Some(widget) = self.config.widgets.iter_mut().find(|w| w.id == id && !w.pinned) else { return };
+        if widget.anchor == Anchor::Free {
+            let rect = groups::widget_rect(widget).translate(vec2(x, y) * step);
+            widget.pos = clamp_to_screen(rect, screen).min.into();
+        } else {
+            // W grupie strzalki zmieniaja kolejnosc kart.
+            groups::reorder(&mut self.config, id, x + y > 0.0);
+        }
+        self.mark_dirty();
     }
 
     fn handle_hotkey_recording(&mut self, ctx: &egui::Context) {
@@ -327,451 +366,6 @@ impl OverlayApp {
 
     // ---------------------------------------------------------------- panel boczny
 
-    fn sidebar_ui(&mut self, ui: &mut egui::Ui, pal: &Palette) {
-        ui.spacing_mut().scroll.floating = false;
-        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui_kit::large_title(ui, pal, "ArtVitals");
-                ui.label(RichText::new(format!("v{}", crate::VERSION)).size(12.0).color(pal.secondary));
-            });
-            let state = if self.config.overlay_visible {
-                tr("Overlay aktywny", "Overlay active")
-            } else {
-                tr("Overlay ukryty", "Overlay hidden")
-            };
-            ui.label(
-                RichText::new(format!("{state}  ·  {}", hotkey_parts(&self.config.overlay_hotkey).join("+")))
-                    .size(13.0)
-                    .color(pal.secondary),
-            );
-            ui.add_space(14.0);
-
-            let mut open = None;
-            ui_kit::group(ui, pal, Some(tr("Karty", "Cards")), None, |ui| {
-                for widget in &self.config.widgets {
-                    let icon = if widget.icon == WidgetIcon::None { default_icon(widget.metric) } else { widget.icon };
-                    let detail = format!(
-                        "{}{}",
-                        if widget.pinned { "🔒 " } else { "" },
-                        widget.kind.label()
-                    );
-                    let response = ui_kit::nav_row(
-                        ui,
-                        pal,
-                        Leading::Icon(widgets::accent_color(widget), icon),
-                        widget.display_title(),
-                        &detail,
-                        self.settings.selected == Some(widget.id),
-                    );
-                    if response.clicked() {
-                        open = Some(Sheet::Widget(widget.id));
-                        self.settings.selected = Some(widget.id);
-                    }
-                    ui_kit::divider(ui, pal);
-                }
-                if ui_kit::action_row(ui, pal, tr("+  Dodaj kartę", "+  Add card"), pal.accent).clicked() {
-                    open = Some(Sheet::AddWidget);
-                }
-            });
-
-            let mut changed = false;
-            ui_kit::group(ui, pal, Some("Overlay"), Some(tr("Przytrzymaj Alt podczas przeciągania, żeby wyłączyć przyciąganie.", "Hold Alt while dragging to disable snapping.")), |ui| {
-                changed |= ui_kit::row(ui, pal, tr("Widoczny w grze", "Visible in game"), |ui| ui_kit::toggle(ui, pal, &mut self.config.overlay_visible)).changed();
-                ui_kit::divider(ui, pal);
-                changed |= ui_kit::row(ui, pal, tr("Przyciąganie do siatki", "Snap to grid"), |ui| ui_kit::toggle(ui, pal, &mut self.config.snap_to_grid)).changed();
-                ui_kit::divider(ui, pal);
-                changed |= ui_kit::row(ui, pal, tr("Przyciąganie do krawędzi", "Snap to edges"), |ui| ui_kit::toggle(ui, pal, &mut self.config.snap_to_edges)).changed();
-            });
-            if changed {
-                self.mark_dirty();
-            }
-
-            let recording = self.sensors.recorder.status();
-            let footer = format!(
-                "{}  ·  {}",
-                tr("Raport HTML z wykresami i pliki CSV", "HTML report with charts and CSV files"),
-                hotkey_parts(&self.config.record_hotkey).join("+")
-            );
-            ui_kit::group(ui, pal, Some(tr("Nagrywanie", "Recording")), Some(&footer), |ui| {
-                let (text, color) = match recording {
-                    Status::Idle => (tr("Nagrywaj sesję", "Record session").to_owned(), pal.accent),
-                    Status::Recording(s) => (format!("{}  ·  {}", tr("Zakończ nagrywanie", "Stop recording"), recording::clock_text(s)), pal.destructive),
-                    Status::Saving => (tr("Zapisywanie raportu…", "Saving report…").to_owned(), pal.secondary),
-                };
-                if ui_kit::action_row(ui, pal, &text, color).clicked() {
-                    self.toggle_recording();
-                }
-                ui_kit::divider(ui, pal);
-                if ui_kit::action_row(ui, pal, tr("Otwórz ostatni raport", "Open last report"), pal.accent).clicked() {
-                    self.open_last_report();
-                }
-                ui_kit::divider(ui, pal);
-                if ui_kit::action_row(ui, pal, tr("Folder nagrań", "Recordings folder"), pal.accent).clicked() {
-                    let dir = recording::folder();
-                    // Explorer dla nieistniejacego katalogu otwiera Dokumenty.
-                    if let Err(err) = std::fs::create_dir_all(&dir).and_then(|()| recording::open(&dir)) {
-                        self.status = Some((format!("{} {err}", tr("Nie można otworzyć folderu:", "Can't open the folder:")), true));
-                    }
-                }
-            });
-
-            let issues = self.sensors.lock().issues.len();
-            ui_kit::group(ui, pal, Some(tr("Ustawienia", "Settings")), None, |ui| {
-                if ui_kit::nav_row(ui, pal, Leading::Gear(Color32::from_rgb(142, 142, 150)), tr("Ogólne", "General"), "", false).clicked() {
-                    open = Some(Sheet::General);
-                }
-                ui_kit::divider(ui, pal);
-                let detail = match issues {
-                    0 => tr("Wszystko działa", "All good").to_owned(),
-                    1 => "1 problem".to_owned(),
-                    n => format!("{n} {}", tr("problemy", "problems")),
-                };
-                if ui_kit::nav_row(
-                    ui,
-                    pal,
-                    Leading::Icon(Color32::from_rgb(255, 149, 0), WidgetIcon::Thermometer),
-                    tr("Czujniki", "Sensors"),
-                    &detail,
-                    false,
-                )
-                .clicked()
-                {
-                    open = Some(Sheet::Sensors);
-                }
-            });
-
-            ui_kit::group(ui, pal, None, None, |ui| {
-                if ui_kit::action_row(ui, pal, tr("Folder konfiguracji", "Config folder"), pal.accent).clicked()
-                    && let Err(err) = std::process::Command::new("explorer").arg(config::config_dir()).spawn()
-                {
-                    self.status = Some((format!("{} {err}", tr("Nie można otworzyć folderu:", "Can't open the folder:")), true));
-                }
-                ui_kit::divider(ui, pal);
-                if ui_kit::action_row(ui, pal, tr("Zamknij program", "Quit"), pal.destructive).clicked() {
-                    let ctx = ui.ctx().clone();
-                    self.quit(&ctx);
-                }
-            });
-
-            if let Some(sheet) = open {
-                self.settings.open_sheet(sheet);
-            }
-        });
-    }
-
-    // ---------------------------------------------------------------- podglad ekranu
-
-    fn canvas_ui(&mut self, ui: &mut egui::Ui, pal: &Palette, actions: &mut Vec<WidgetAction>) {
-        let screen = self.screen;
-        let mut zoom_command = None;
-        ui.horizontal(|ui| {
-            ui.label(RichText::new(tr("Podgląd ekranu", "Screen preview")).size(20.0).strong().color(pal.label));
-            ui.add_space(12.0);
-            let percent = format!("{:.0}%", self.preview_zoom() * 100.0);
-            zoom_command = ui_kit::pill_buttons(ui, pal, &["−", &percent, "+", tr("Dopasuj", "Fit")]);
-            ui.add_space(12.0);
-            self.background_menu(ui, pal);
-        });
-        ui.add_space(10.0);
-
-        let hint_height = 22.0;
-        let available = ui.available_rect_before_wrap();
-        let stage = Rect::from_min_max(available.min, pos2(available.max.x, available.max.y - hint_height));
-        self.settings.last_stage = Some(stage);
-        let fit = fit_zoom(stage, screen);
-        if self.settings.view.center.is_none() {
-            self.settings.view.center = Some(screen.center());
-        }
-        // Przyciski +/- przyblizaja na zaznaczona karte (albo wszystkie karty) i ustawiaja ja
-        // na srodku podgladu - srodek ekranu zwykle jest pusty, a karty siedza w rogach.
-        let focus = self
-            .config
-            .widgets
-            .iter()
-            .filter(|w| self.settings.selected.is_none_or(|id| id == w.id))
-            .map(|w| Rect::from_min_size(w.pos.into(), w.size.into()))
-            .reduce(|a, b| a.union(b));
-        let view = &mut self.settings.view;
-        match zoom_command {
-            Some(0) => view.zoom_onto(stage, fit, focus, 1.0 / ZOOM_STEP),
-            Some(2) => view.zoom_onto(stage, fit, focus, ZOOM_STEP),
-            Some(_) => view.reset(screen),
-            None => {}
-        }
-        // Kolko myszy (lub Ctrl+kolko / gest) nad podgladem powieksza wzgledem kursora.
-        let interactive = self.settings.sheet.is_none();
-        if interactive && let Some(pointer) = ui.ctx().pointer_hover_pos().filter(|p| stage.contains(*p)) {
-            let (scroll, pinch) = ui.input(|i| (i.smooth_scroll_delta.y, i.zoom_delta()));
-            let factor = pinch * (scroll * 0.0015).exp();
-            if (factor - 1.0).abs() > f32::EPSILON {
-                view.zoom_about(stage, fit, pointer, factor);
-            }
-        }
-        view.clamp_to_screen(stage, fit, screen);
-        let transform = view.transform(stage, fit);
-
-        let mut stage_ui = ui.new_child(egui::UiBuilder::new().max_rect(stage));
-        stage_ui.set_clip_rect(stage);
-        let background = stage_ui.interact(stage, Id::unique("stage_background"), Sense::click_and_drag());
-        if background.clicked() {
-            self.settings.selected = None;
-        }
-        if background.double_clicked() {
-            self.settings.view.reset(screen);
-        }
-        if background.dragged() {
-            // Przeciaganie tla przesuwa widok.
-            if let Some(center) = &mut self.settings.view.center {
-                *center -= background.drag_delta() / transform.zoom;
-            }
-            self.settings.view.clamp_to_screen(stage, fit, screen);
-            ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
-        }
-        let transform = self.settings.view.transform(stage, fit);
-
-        let painter = stage_ui.painter().clone();
-        painter.rect_filled(stage, CornerRadius::same(16), Color32::from_rgb(10, 12, 16));
-        paint_screen_backdrop(&painter, transform.rect(screen), self.config.grid_size * 4.0 * transform.zoom);
-        if let Some(texture) = self.background_texture(ui.ctx()) {
-            paint_screenshot(&painter, transform.rect(screen), &texture);
-        }
-        self.canvas_widgets(&mut stage_ui, &painter, transform, actions);
-        painter.rect_stroke(stage, CornerRadius::same(16), Stroke::new(1.0, pal.separator), StrokeKind::Inside);
-
-        ui.allocate_rect(stage, Sense::hover());
-        ui.add_space(6.0);
-        ui.label(
-            RichText::new(
-                tr(
-                    "Przeciągnij kartę · róg = rozmiar · dwuklik karty = ustawienia · kółko = powiększenie · przeciągnij tło = przesuń widok",
-                    "Drag a card · corner = resize · double-click a card = settings · wheel = zoom · drag background = pan",
-                ),
-            )
-            .size(12.0)
-            .color(pal.secondary),
-        );
-        self.paint_toast(ui, stage);
-    }
-
-    /// Menu "Tlo" nad podgladem: zrzut z gry z pliku lub schowka, powrot do tla domyslnego.
-    fn background_menu(&mut self, ui: &mut egui::Ui, pal: &Palette) {
-        let dir = config::config_dir();
-        let mut stored: Option<Result<String, String>> = None;
-        ui.menu_button(RichText::new(tr("Tło: zrzut z gry", "Background: game screenshot")).color(pal.accent), |ui| {
-            if ui.button(tr("Wczytaj zrzut z pliku…", "Load screenshot from file…")).clicked() {
-                ui.close();
-                if let Some(path) = screenshot::pick_image_file() {
-                    // Najpierw sprawdzamy, czy obraz sie dekoduje - dopiero potem kopiujemy.
-                    stored = Some(screenshot::load_image(&path).and_then(|_| screenshot::store_file(&path, &dir)));
-                }
-            }
-            if ui.button(tr("Wklej ze schowka", "Paste from clipboard"))
-                .on_hover_text(tr("Zrzut w grze: PrintScreen albo Win+Shift+S", "In game: PrintScreen or Win+Shift+S")).clicked() {
-                ui.close();
-                stored = Some(screenshot::clipboard_image().and_then(|image| screenshot::store_image(&image, &dir)));
-            }
-            if !self.config.preview_background.is_empty() && ui.button(tr("Usuń tło", "Remove background")).clicked() {
-                ui.close();
-                screenshot::clear(&dir);
-                self.config.preview_background.clear();
-                self.settings.background = None;
-                self.mark_dirty();
-            }
-        });
-        match stored {
-            Some(Ok(name)) => {
-                self.config.preview_background = name;
-                // Ta sama nazwa pliku moze miec nowa zawartosc - wymuszamy ponowne wczytanie.
-                self.settings.background = None;
-                self.mark_dirty();
-                self.status = Some((tr("Wczytano zrzut jako tło podglądu", "Screenshot loaded as preview background").to_owned(), false));
-            }
-            Some(Err(err)) => self.status = Some((err, true)),
-            None => {}
-        }
-    }
-
-    /// Tekstura zrzutu z gry (wczytywana raz, ponownie po zmianie pliku w konfiguracji).
-    fn background_texture(&mut self, ctx: &egui::Context) -> Option<egui::TextureHandle> {
-        let name = &self.config.preview_background;
-        if name.is_empty() {
-            self.settings.background = None;
-            return None;
-        }
-        if self.settings.background.as_ref().is_none_or(|(loaded, _)| loaded != name) {
-            let texture = match screenshot::load_image(&config::config_dir().join(name)) {
-                Ok(image) => Some(ctx.load_texture("preview_background", image, egui::TextureOptions::LINEAR)),
-                Err(err) => {
-                    log::warn!("Tlo podgladu: {err}");
-                    self.status = Some((err, true));
-                    None
-                }
-            };
-            self.settings.background = Some((name.clone(), texture));
-        }
-        self.settings.background.as_ref().and_then(|(_, texture)| texture.clone())
-    }
-
-    fn preview_zoom(&self) -> f32 {
-        let stage = self.settings.last_stage.unwrap_or(Rect::from_min_size(Pos2::ZERO, vec2(900.0, 600.0)));
-        fit_zoom(stage, self.screen) * self.settings.view.zoom
-    }
-
-    /// Karty na podgladzie: obsluga myszy (przeciaganie, rozmiar, menu) i rysowanie w skali.
-    fn canvas_widgets(
-        &mut self,
-        ui: &mut egui::Ui,
-        painter: &egui::Painter,
-        transform: ViewTransform,
-        actions: &mut Vec<WidgetAction>,
-    ) {
-        let screen = self.screen;
-        let snap = self.snap_settings(ui);
-        let rects: Vec<Rect> = self
-            .config
-            .widgets
-            .iter()
-            .map(|w| Rect::from_min_size(w.pos.into(), w.size.into()))
-            .collect();
-        let mut hovered_id = None;
-
-        for index in 0..self.config.widgets.len() {
-            let (id, pinned, kind, metric) = {
-                let w = &self.config.widgets[index];
-                (w.id, w.pinned, w.kind, w.metric)
-            };
-            let rect = rects[index];
-            let view = transform.rect(rect);
-            let egui_id = Id::unique(("canvas_widget", id));
-            let body = ui.interact(view, egui_id, Sense::click_and_drag());
-            let handle_rect = Rect::from_min_size(view.max - Vec2::splat(RESIZE_HANDLE), Vec2::splat(RESIZE_HANDLE));
-            let handle = (!pinned).then(|| ui.interact(handle_rect, egui_id.with("resize"), Sense::drag()));
-            if body.hovered() || handle.as_ref().is_some_and(|h| h.hovered()) {
-                hovered_id = Some(id);
-            }
-
-            if body.clicked() || body.drag_started() || body.secondary_clicked() {
-                self.settings.selected = Some(id);
-            }
-            if body.double_clicked() {
-                self.settings.open_sheet(Sheet::Widget(id));
-            }
-            if pinned {
-                if body.hovered() {
-                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                }
-            } else {
-                if body.drag_started() {
-                    self.settings.drag = Some(DragState { id, mode: DragMode::Move, start: rect, delta: Vec2::ZERO });
-                }
-                if let Some(handle) = &handle {
-                    if handle.drag_started() {
-                        self.settings.selected = Some(id);
-                        self.settings.drag = Some(DragState { id, mode: DragMode::Resize, start: rect, delta: Vec2::ZERO });
-                    }
-                    if handle.hovered() {
-                        ui.ctx().set_cursor_icon(CursorIcon::ResizeNwSe);
-                    }
-                }
-                if self.settings.drag.as_ref().is_some_and(|d| d.id == id) {
-                    let view_delta = body.drag_delta() + handle.as_ref().map(|h| h.drag_delta()).unwrap_or_default();
-                    let others: Vec<Rect> = rects
-                        .iter()
-                        .enumerate()
-                        .filter(|(i, _)| *i != index)
-                        .map(|(_, r)| *r)
-                        .collect();
-                    if let Some(drag) = &mut self.settings.drag {
-                        drag.delta += view_delta / transform.zoom;
-                        let (snapped, guides) = match drag.mode {
-                            DragMode::Move => snap_move(drag.start.translate(drag.delta), &others, screen, snap),
-                            DragMode::Resize => snap_resize(
-                                Rect::from_min_max(drag.start.min, drag.start.max + drag.delta),
-                                Vec2::from(kind.min_size()),
-                                &others,
-                                screen,
-                                snap,
-                            ),
-                        };
-                        let snapped = clamp_to_screen(snapped, screen);
-                        let widget = &mut self.config.widgets[index];
-                        widget.pos = snapped.min.into();
-                        widget.size = snapped.size().into();
-                        // Pasek kompaktowy: wysokosc ustala czcionke (i wraca do wysokosci tej czcionki).
-                        if kind == WidgetKind::Strip {
-                            widget.strip.font_size = config::strip_font_for_height(widget.size[1]);
-                            widget.size[1] = config::strip_height(widget.strip.font_size);
-                        }
-                        self.settings.guides = guides;
-                        ui.ctx().set_cursor_icon(match drag.mode {
-                            DragMode::Move => CursorIcon::Grabbing,
-                            DragMode::Resize => CursorIcon::ResizeNwSe,
-                        });
-                    }
-                    if body.drag_stopped() || handle.as_ref().is_some_and(|h| h.drag_stopped()) {
-                        self.settings.drag = None;
-                        self.settings.guides.clear();
-                        self.mark_dirty();
-                    }
-                } else if body.hovered() && !handle.as_ref().is_some_and(|h| h.hovered()) {
-                    ui.ctx().set_cursor_icon(CursorIcon::Grab);
-                }
-            }
-
-            body.context_menu(|ui| widget_context_menu(ui, id, pinned, kind, metric, actions));
-        }
-
-        // Rysowanie po obsludze myszy, zeby karta podazala za kursorem bez opoznienia klatki.
-        // Karty rysujemy od razu w docelowej skali - tekst zostaje ostry przy kazdym powiekszeniu.
-        let ctx = ui.ctx().clone();
-        for widget in &self.config.widgets {
-            let view = transform.rect(Rect::from_min_size(widget.pos.into(), widget.size.into()));
-            self.paint_widget_at(&ctx, painter, widget, view, transform.zoom);
-            paint_selection(
-                painter,
-                view,
-                widgets::accent_color(widget),
-                widget.pinned,
-                self.settings.selected == Some(widget.id),
-                hovered_id == Some(widget.id),
-            );
-        }
-        let stroke = Stroke::new(1.5, GUIDE_COLOR);
-        let screen_view = transform.rect(screen);
-        for guide in &self.settings.guides {
-            match *guide {
-                Guide::Vertical(x) => painter.vline(transform.x(x), screen_view.y_range(), stroke),
-                Guide::Horizontal(y) => painter.hline(screen_view.x_range(), transform.y(y), stroke),
-            };
-        }
-    }
-
-    fn snap_settings(&self, ui: &egui::Ui) -> SnapSettings {
-        let free = ui.input(|i| i.modifiers.alt);
-        SnapSettings {
-            grid: (self.config.snap_to_grid && !free).then_some(self.config.grid_size),
-            edge_distance: (self.config.snap_to_edges && !free).then_some(self.config.snap_distance),
-            gap: self.config.grid_size,
-        }
-    }
-
-    fn paint_toast(&mut self, ui: &egui::Ui, stage: Rect) {
-        let Some((message, is_error, since)) = &self.settings.toast else { return };
-        if since.elapsed() > TOAST_DURATION {
-            self.settings.toast = None;
-            return;
-        }
-        ui.ctx().request_repaint_after(Duration::from_millis(250));
-        let painter = ui.painter();
-        let font = FontId::proportional(13.5);
-        let color = if *is_error { Color32::from_rgb(255, 120, 110) } else { Color32::from_rgb(120, 220, 150) };
-        let galley = painter.layout(message.clone(), font, color, (stage.width() - 120.0).max(200.0));
-        let size = galley.size() + vec2(32.0, 16.0);
-        let rect = Rect::from_center_size(pos2(stage.center().x, stage.bottom() - 20.0 - size.y * 0.5), size);
-        painter.rect_filled(rect, CornerRadius::same((size.y * 0.5) as u8), Color32::from_black_alpha(210));
-        painter.galley(rect.center() - galley.size() * 0.5, galley, color);
-    }
-
     // ---------------------------------------------------------------- wyskakujace okna
 
     fn sheet_ui(&mut self, ctx: &egui::Context, pal: &Palette, sheet: Sheet, actions: &mut Vec<WidgetAction>) {
@@ -786,23 +380,15 @@ impl OverlayApp {
             .show(ctx, |ui| {
                 ui.set_width(sheet_width);
                 let title = match sheet {
-                    Sheet::Widget(id) => self
-                        .config
-                        .widgets
-                        .iter()
-                        .find(|w| w.id == id)
-                        .map(|w| w.display_title().to_owned())
-                        .unwrap_or_default(),
                     Sheet::AddWidget => tr("Nowa karta", "New card").to_owned(),
                     Sheet::General => tr("Ogólne", "General").to_owned(),
                     Sheet::Sensors => tr("Czujniki", "Sensors").to_owned(),
                 };
-                // Nowa karta: "Anuluj" / "Dodaj"; edycja karty: "Anuluj" (cofa) / "Gotowe" (zatwierdza);
-                // ustawienia ogolne tez (zmiany widac na zywo, "Anuluj" przywraca stan z otwarcia);
+                // Nowa karta: "Anuluj" / "Dodaj"; ustawienia ogolne: "Anuluj" / "Gotowe" (zmiany widac na zywo, "Anuluj" przywraca stan z otwarcia);
                 // czujniki sa tylko do odczytu, wiec maja samo "Gotowe".
                 let (cancel, confirm) = match sheet {
                     Sheet::AddWidget => (Some(tr("Anuluj", "Cancel")), tr("Dodaj", "Add")),
-                    Sheet::Widget(_) | Sheet::General => (Some(tr("Anuluj", "Cancel")), tr("Gotowe", "Done")),
+                    Sheet::General => (Some(tr("Anuluj", "Cancel")), tr("Gotowe", "Done")),
                     Sheet::Sensors => (None, tr("Gotowe", "Done")),
                 };
                 let pressed = ui_kit::sheet_header(ui, pal, &title, cancel, confirm);
@@ -818,7 +404,6 @@ impl OverlayApp {
                     .show(ui, |ui| {
                         ui.set_min_height(min_height.min(max_height));
                     match sheet {
-                        Sheet::Widget(id) => self.widget_sheet(ui, pal, id, actions),
                         Sheet::AddWidget => self.add_widget_sheet(ui, pal),
                         Sheet::General => self.general_sheet(ui, pal),
                         Sheet::Sensors => self.sensors_sheet(ui, pal),
@@ -832,10 +417,6 @@ impl OverlayApp {
         match (sheet, pressed) {
             (Sheet::AddWidget, Some(SheetButton::Confirm)) => {
                 actions.push(WidgetAction::Add(self.settings.add_metric, self.settings.add_kind));
-                self.settings.close_sheet();
-            }
-            (Sheet::Widget(id), Some(SheetButton::Cancel)) => {
-                self.restore_snapshot(id);
                 self.settings.close_sheet();
             }
             (Sheet::General, Some(SheetButton::Cancel)) => {
@@ -854,39 +435,18 @@ impl OverlayApp {
         }
     }
 
-    /// Cofa zmiany karty do stanu z chwili otwarcia okna edycji.
-    fn restore_snapshot(&mut self, id: u64) {
-        let Some(snapshot) = self.settings.edit_snapshot.take() else { return };
-        if snapshot.id != id {
-            return;
-        }
-        if let Some(widget) = self.config.widgets.iter_mut().find(|w| w.id == id)
-            && *widget != snapshot
-        {
-            *widget = snapshot;
-            self.mark_dirty();
-        }
-    }
-
-    fn widget_sheet(&mut self, ui: &mut egui::Ui, pal: &Palette, id: u64, actions: &mut Vec<WidgetAction>) {
+    pub(super) fn widget_sheet(&mut self, ui: &mut egui::Ui, pal: &Palette, id: u64, actions: &mut Vec<WidgetAction>) {
         let Some(index) = self.config.widgets.iter().position(|w| w.id == id) else {
             ui.label(tr("Ta karta już nie istnieje.", "This card no longer exists."));
             return;
         };
-        if self.settings.edit_snapshot.as_ref().is_none_or(|s| s.id != id) {
-            self.settings.edit_snapshot = Some(self.config.widgets[index].clone());
-        }
-
-        // Zywy podglad konfigurowanej karty.
-        let preview = self.config.widgets[index].clone();
-        let stage = ui_kit::preview_stage(ui, preview_stage_height(ui.available_width(), &preview));
-        self.paint_preview(ui, stage, &preview);
-
+        let before = self.config.widgets[index].clone();
         let mut changed = false;
         let mut new_metric = None;
-        let mut new_kind = preview.kind;
+        let mut new_kind = before.kind;
         let mut apply_background_to_all = None;
         let mut refit_strip = false;
+        let mut new_anchor = None;
         let screen = self.screen;
         {
             let w = &mut self.config.widgets[index];
@@ -915,6 +475,10 @@ impl OverlayApp {
                 WidgetKind::Strip => tr(
                     "Wszystkie metryki w jednym wierszu, po kolei. W pasku możesz łączyć różne podzespoły (np. GPU i RAM). VRAM i RAM w GB pokazują się jako użyte / całość.",
                     "All metrics in a single line, one after another. A strip can mix components (e.g. GPU and RAM). VRAM and RAM in GB are shown as used / total.",
+                ),
+                WidgetKind::Status => tr(
+                    "Zielone „Wszystko OK”, gdy temperatury, pamięć i płynność są w normie. Inaczej karta pokazuje najważniejszy problem, a pod nim następny albo to, co ogranicza FPS.",
+                    "A green \"All good\" when temperatures, memory and smoothness are fine. Otherwise the card shows the most important problem, and below it the next one or what limits FPS.",
                 ),
             };
             let shows_game = w.metric.device() == Device::Game || w.extra.iter().any(|e| e.metric.device() == Device::Game);
@@ -949,23 +513,21 @@ impl OverlayApp {
                             if ui.add(button).clicked() {
                                 remove = Some(i);
                             }
-                            if is_graph {
-                                egui::ComboBox::from_id_salt(("extra_chart", i))
-                                    .selected_text(extra.chart.label())
-                                    .show_ui(ui, |ui| {
-                                        for chart in ExtraChart::ALL {
-                                            if ui.selectable_label(chart == extra.chart, chart.label()).clicked()
-                                                && chart != extra.chart
-                                            {
-                                                set_chart = Some((i, chart));
-                                            }
-                                        }
-                                    });
-                            }
                             // Kolorowa kropka = kolor linii/paska tej metryki na karcie.
                             let (dot, _) = ui.allocate_exact_size(Vec2::splat(12.0), Sense::hover());
                             ui.painter().circle_filled(dot.center(), 5.0, widgets::metric_color(extra.metric));
                         });
+                        if is_graph {
+                            ui_kit::row(ui, pal, "", |ui| {
+                                egui::ComboBox::from_id_salt(("extra_chart", i)).selected_text(extra.chart.label()).show_ui(ui, |ui| {
+                                    for chart in ExtraChart::ALL {
+                                        if ui.selectable_label(chart == extra.chart, chart.label()).clicked() && chart != extra.chart {
+                                            set_chart = Some((i, chart));
+                                        }
+                                    }
+                                });
+                            });
+                        }
                     }
                     if let Some(i) = remove {
                         w.remove_extra(i);
@@ -1032,18 +594,20 @@ impl OverlayApp {
                             let mut label = w.fan_labels.get(&row.id).cloned().unwrap_or_default();
                             let mut renamed = false;
                             let toggled = ui_kit::row(ui, pal, &format!("{}  ·  {rpm}", row.name), |ui| {
-                                let toggle = ui_kit::toggle(ui, pal, &mut shown);
+                                ui_kit::toggle(ui, pal, &mut shown)
+                            })
+                            .changed();
+                            ui_kit::row(ui, pal, tr("Własna nazwa", "Custom name"), |ui| {
                                 renamed = ui
                                     .add(
                                         egui::TextEdit::singleline(&mut label)
-                                            .hint_text(tr("Własna nazwa", "Custom name"))
+                                            .id_salt(("fan_label", row.id.as_str()))
+                                            .hint_text(row.name.as_str())
                                             .char_limit(32)
-                                            .desired_width(130.0),
+                                            .desired_width(150.0),
                                     )
                                     .changed();
-                                toggle
-                            })
-                            .changed();
+                            });
                             if toggled {
                                 if shown {
                                     w.hidden_fans.retain(|id| *id != row.id);
@@ -1070,53 +634,57 @@ impl OverlayApp {
                 ui_kit::group(ui, pal, Some(tr("Typ karty", "Card type")), None, |ui| {
                     padded(ui, |ui| {
                         let options: Vec<(WidgetKind, &str)> = kinds.iter().map(|k| (*k, k.label())).collect();
-                        ui_kit::segmented(ui, pal, &mut new_kind, &options);
+                        kind_picker(ui, pal, &mut new_kind, &options);
                     });
                 });
             }
 
+            let status = w.kind == WidgetKind::Status;
             ui_kit::group(ui, pal, Some(tr("Wygląd", "Appearance")), None, |ui| {
-                ui_kit::row(ui, pal, tr("Ikona", "Icon"), |ui| {
-                    egui::ComboBox::from_id_salt("icon").selected_text(w.icon.label()).show_ui(ui, |ui| {
-                        for icon in WidgetIcon::ALL {
-                            changed |= ui.selectable_value(&mut w.icon, icon, icon.label()).changed();
-                        }
-                    });
-                });
-                if !matches!(w.kind, WidgetKind::Fans | WidgetKind::Strip) {
-                    ui_kit::divider(ui, pal);
-                    ui_kit::row(ui, pal, tr("Stopka", "Footer"), |ui| {
-                        egui::ComboBox::from_id_salt("footer").selected_text(w.footer.label()).show_ui(ui, |ui| {
-                            for footer in WidgetFooter::ALL.into_iter().filter(|f| f.fits(w.metric)) {
-                                changed |= ui.selectable_value(&mut w.footer, footer, footer.label()).changed();
+                // Karta "Status" sama dobiera znak, tekst i kolor.
+                if !status {
+                    ui_kit::row(ui, pal, tr("Ikona", "Icon"), |ui| {
+                        egui::ComboBox::from_id_salt("icon").selected_text(w.icon.label()).show_ui(ui, |ui| {
+                            for icon in WidgetIcon::ALL {
+                                changed |= ui.selectable_value(&mut w.icon, icon, icon.label()).changed();
                             }
                         });
                     });
-                }
-                ui_kit::divider(ui, pal);
-                changed |= ui_kit::row(ui, pal, tr("Pokaż tytuł", "Show title"), |ui| ui_kit::toggle(ui, pal, &mut w.show_title)).changed();
-                if w.show_title {
-                    ui_kit::divider(ui, pal);
-                    ui_kit::row(ui, pal, tr("Tytuł", "Title"), |ui| {
-                        changed |= ui
-                            .add(
-                                egui::TextEdit::singleline(&mut w.title)
-                                    .hint_text(w.metric.short_label())
-                                    .char_limit(64)
-                                    .desired_width(180.0),
-                            )
-                            .changed();
-                    });
-                }
-                ui_kit::divider(ui, pal);
-                ui_kit::row(ui, pal, tr("Kolor akcentu", "Accent color"), |ui| {
-                    if ui.small_button(tr("Domyślny", "Default")).clicked() {
-                        w.accent = default_accent(w.metric);
-                        changed = true;
+                    if !matches!(w.kind, WidgetKind::Fans | WidgetKind::Strip) {
+                        ui_kit::divider(ui, pal);
+                        ui_kit::row(ui, pal, tr("Stopka", "Footer"), |ui| {
+                            egui::ComboBox::from_id_salt("footer").selected_text(w.footer.label()).show_ui(ui, |ui| {
+                                for footer in WidgetFooter::ALL.into_iter().filter(|f| f.fits(w.metric)) {
+                                    changed |= ui.selectable_value(&mut w.footer, footer, footer.label()).changed();
+                                }
+                            });
+                        });
                     }
-                });
-                changed |= ui_kit::color_swatches(ui, pal, &mut w.accent);
-                ui_kit::divider(ui, pal);
+                    ui_kit::divider(ui, pal);
+                    changed |= ui_kit::row(ui, pal, tr("Pokaż tytuł", "Show title"), |ui| ui_kit::toggle(ui, pal, &mut w.show_title)).changed();
+                    if w.show_title {
+                        ui_kit::divider(ui, pal);
+                        ui_kit::row(ui, pal, tr("Tytuł", "Title"), |ui| {
+                            changed |= ui
+                                .add(
+                                    egui::TextEdit::singleline(&mut w.title)
+                                        .hint_text(w.metric.short_label())
+                                        .char_limit(64)
+                                        .desired_width(180.0),
+                                )
+                                .changed();
+                        });
+                    }
+                    ui_kit::divider(ui, pal);
+                    ui_kit::row(ui, pal, tr("Kolor akcentu", "Accent color"), |ui| {
+                        if ui.small_button(tr("Domyślny", "Default")).clicked() {
+                            w.accent = default_accent(w.metric);
+                            changed = true;
+                        }
+                    });
+                    changed |= ui_kit::color_swatches(ui, pal, &mut w.accent);
+                    ui_kit::divider(ui, pal);
+                }
                 ui_kit::row(ui, pal, tr("Tło karty", "Card background"), |ui| {
                     changed |= ui
                         .add(egui::Slider::new(&mut w.background_opacity, 0.0..=1.0).show_value(false))
@@ -1187,6 +755,8 @@ impl OverlayApp {
 
             let unit = w.metric.unit();
             let (min, max) = w.metric.range();
+            // Prog powyzej zakresu (`IGNORE_LOAD`) wylacza kolor - pole nie moze go po cichu obnizyc.
+            let max = max.max(w.warn_threshold).max(w.crit_threshold);
             // Progi dotycza tylko metryki glownej - nazwa metryki w naglowku, zeby bylo jasne czego.
             let thresholds_header = format!("{} {}", tr("Progi kolorów:", "Color thresholds:"), w.metric.label());
             if w.metric.has_thresholds() {
@@ -1222,14 +792,14 @@ impl OverlayApp {
                             .changed();
                     });
                 });
-            } else {
-                // Zegary nie maja progow - wysoki zegar to normalna praca, nie ostrzezenie.
+            } else if !status {
+                // Zegary i napiecia nie maja progow - wysoka wartosc to normalna praca, nie ostrzezenie.
                 ui_kit::group(ui, pal, Some(&thresholds_header), None, |ui| {
                     padded(ui, |ui| {
                         ui.label(
                             RichText::new(tr(
-                                "Zegary nie zmieniają koloru - wysoki zegar to normalna praca, nie ostrzeżenie.",
-                                "Clocks don't change color - a high clock is normal operation, not a warning.",
+                                "Ta metryka nie zmienia koloru - wysoka wartość to normalna praca, nie ostrzeżenie.",
+                                "This metric doesn't change color - a high value is normal operation, not a warning.",
                             ))
                                 .color(pal.secondary),
                         );
@@ -1247,18 +817,29 @@ impl OverlayApp {
                 ui,
                 pal,
                 Some(tr("Położenie", "Placement")),
-                Some(tr("Przypiętej karty nie da się przesunąć ani zmienić jej rozmiaru.", "A pinned card can't be moved or resized.")),
+                Some(tr("Przypiętej karty nie da się osobno przesunąć ani zmienić jej rozmiaru. Przenosi się tylko razem z grupą.", "A pinned card can't be moved or resized by itself. It only moves together with its group.")),
                 |ui| {
                     changed |= ui_kit::row(ui, pal, tr("Przypięta", "Pinned"), |ui| ui_kit::toggle(ui, pal, &mut w.pinned)).changed();
                     ui_kit::divider(ui, pal);
                     let enabled = !w.pinned;
-                    ui_kit::row(ui, pal, tr("Pozycja", "Position"), |ui| {
+                    padded(ui, |ui| {
                         ui.add_enabled_ui(enabled, |ui| {
-                            changed |= ui.add(egui::DragValue::new(&mut w.pos[1]).prefix("Y ")).changed();
-                            changed |= ui.add(egui::DragValue::new(&mut w.pos[0]).prefix("X ")).changed();
+                            let mut anchor = w.anchor;
+                            if anchor_picker(ui, pal, &mut anchor, true) {
+                                new_anchor = Some(anchor);
+                            }
                         });
                     });
                     ui_kit::divider(ui, pal);
+                    if w.anchor == Anchor::Free {
+                        ui_kit::row(ui, pal, tr("Pozycja", "Position"), |ui| {
+                            ui.add_enabled_ui(enabled, |ui| {
+                                changed |= ui.add(egui::DragValue::new(&mut w.pos[1]).prefix("Y ")).changed();
+                                changed |= ui.add(egui::DragValue::new(&mut w.pos[0]).prefix("X ")).changed();
+                            });
+                        });
+                        ui_kit::divider(ui, pal);
+                    }
                     let min_size = w.kind.min_size();
                     ui_kit::row(ui, pal, tr("Rozmiar", "Size"), |ui| {
                         ui.add_enabled_ui(enabled, |ui| {
@@ -1285,9 +866,12 @@ impl OverlayApp {
             if ui_kit::action_row(ui, pal, tr("Duplikuj kartę", "Duplicate card"), pal.accent).clicked() {
                 actions.push(WidgetAction::Duplicate(id));
             }
-            ui_kit::divider(ui, pal);
-            if ui_kit::action_row(ui, pal, tr("Przenieś na wierzch", "Bring to front"), pal.accent).clicked() {
-                actions.push(WidgetAction::BringToFront(id));
+            // W grupie kolejnosc na liscie to kolejnosc kart, a nie warstwa.
+            if before.anchor == Anchor::Free {
+                ui_kit::divider(ui, pal);
+                if ui_kit::action_row(ui, pal, tr("Przenieś na wierzch", "Bring to front"), pal.accent).clicked() {
+                    actions.push(WidgetAction::BringToFront(id));
+                }
             }
             ui_kit::divider(ui, pal);
             if ui_kit::action_row(ui, pal, tr("Usuń kartę", "Delete card"), pal.destructive).clicked() {
@@ -1305,12 +889,21 @@ impl OverlayApp {
             }
             changed = true;
         }
-        if new_kind != preview.kind {
+        if new_kind != before.kind {
             actions.push(WidgetAction::SetKind(id, new_kind));
         }
         // Pasek kompaktowy rosnie/maleje razem z zawartoscia (jak karty z dodatkowymi wierszami).
-        if refit_strip || strip_content_key(&preview) != strip_content_key(&self.config.widgets[index]) {
+        if refit_strip || strip_content_key(&before) != strip_content_key(&self.config.widgets[index]) {
             self.fit_strip(ui.ctx(), id);
+        }
+        if let Some(anchor) = new_anchor {
+            // Dolacza na koniec grupy (cel daleko poza ekranem); karta dowolna zostaje tam, gdzie stoi.
+            if anchor == Anchor::Free {
+                self.config.widgets[index].anchor = Anchor::Free;
+            } else {
+                groups::place_in_group(&mut self.config, id, anchor, self.screen.max + self.screen.size() * 10.0, self.screen);
+            }
+            changed = true;
         }
         if changed {
             self.mark_dirty();
@@ -1331,7 +924,7 @@ impl OverlayApp {
             ui_kit::group(ui, pal, Some(tr("Typ karty", "Card type")), None, |ui| {
                 padded(ui, |ui| {
                     let options: Vec<(WidgetKind, &str)> = kinds.iter().map(|k| (*k, k.label())).collect();
-                    ui_kit::segmented(ui, pal, &mut self.settings.add_kind, &options);
+                    kind_picker(ui, pal, &mut self.settings.add_kind, &options);
                 });
             });
         }
@@ -1342,10 +935,12 @@ impl OverlayApp {
                 }
                 let [r, g, b] = config::default_accent(metric);
                 let selected = self.settings.add_metric == metric;
+                let (color, icon) = (Color32::from_rgb(r, g, b), default_icon(metric));
+                let leading = if icon == WidgetIcon::None { Leading::Glyph(color, crate::icons::CHECK) } else { Leading::Icon(color, icon) };
                 let response = ui_kit::nav_row(
                     ui,
                     pal,
-                    Leading::Icon(Color32::from_rgb(r, g, b), default_icon(metric)),
+                    leading,
                     metric.label(),
                     &if selected { crate::icons::CHECK.to_string() } else { String::new() },
                     selected,
@@ -1485,6 +1080,12 @@ impl OverlayApp {
             ui_kit::row(ui, pal, tr("Zasięg przyciągania", "Snap distance"), |ui| {
                 changed |= ui
                     .add(egui::Slider::new(&mut self.config.snap_distance, 0.0..=64.0).suffix(" pt").step_by(1.0))
+                    .changed();
+            });
+            ui_kit::divider(ui, pal);
+            ui_kit::row(ui, pal, tr("Odstęp grup od krawędzi", "Group margin"), |ui| {
+                changed |= ui
+                    .add(egui::Slider::new(&mut self.config.group_margin, 0.0..=200.0).suffix(" pt").step_by(1.0))
                     .changed();
             });
         });
@@ -1723,7 +1324,7 @@ impl OverlayApp {
             }
         );
         ui_kit::group(ui, pal, Some(tr("Odczyty na żywo", "Live readings")), Some(&footer), |ui| {
-            for (i, metric) in Metric::ALL.into_iter().enumerate() {
+            for (i, metric) in Metric::ALL.into_iter().filter(|m| *m != Metric::Status).enumerate() {
                 if i > 0 {
                     ui_kit::divider(ui, pal);
                 }
@@ -1795,93 +1396,51 @@ fn preview_stage_height(available_width: f32, widget: &WidgetConfig) -> f32 {
     (widget.size[1] * zoom + 2.0 * PREVIEW_PADDING).clamp(PREVIEW_MIN_HEIGHT, PREVIEW_MAX_HEIGHT)
 }
 
-fn padded(ui: &mut egui::Ui, add_contents: impl FnOnce(&mut egui::Ui)) {
+pub(super) fn padded(ui: &mut egui::Ui, add_contents: impl FnOnce(&mut egui::Ui)) {
     Frame::new().inner_margin(Margin::symmetric(12, 8)).show(ui, |ui| {
         ui.set_width(ui.available_width());
         add_contents(ui);
     });
 }
 
-/// Powiekszenie, przy ktorym caly ekran miesci sie w podgladzie (z marginesem).
-fn fit_zoom(stage: Rect, screen: Rect) -> f32 {
-    ((stage.width() / screen.width()).min(stage.height() / screen.height()) * 0.96).max(0.01)
-}
-
-/// Stan podgladu: powiekszenie wzgledem "dopasuj" i punkt ekranu w srodku podgladu.
-struct PreviewView {
-    zoom: f32,
-    center: Option<Pos2>,
-}
-
-impl Default for PreviewView {
-    fn default() -> Self {
-        Self { zoom: 1.0, center: None }
+/// Typy kart w wierszach po 3 - w jednym nie mieszcza sie w panelu.
+fn kind_picker(ui: &mut egui::Ui, pal: &Palette, kind: &mut WidgetKind, options: &[(WidgetKind, &str)]) {
+    for (i, row) in options.chunks(3).enumerate() {
+        ui.push_id(i, |ui| ui_kit::segmented(ui, pal, kind, row));
     }
 }
 
-impl PreviewView {
-    fn reset(&mut self, screen: Rect) {
-        self.zoom = 1.0;
-        self.center = Some(screen.center());
-    }
-
-    /// Powiekszenie wzgledem punktu `anchor` (w pikselach podgladu) - punkt pod kursorem zostaje na miejscu.
-    fn zoom_about(&mut self, stage: Rect, fit: f32, anchor: Pos2, factor: f32) {
-        let Some(center) = self.center else { return };
-        let old = fit * self.zoom;
-        let world = center + (anchor - stage.center()) / old;
-        self.zoom = (self.zoom * factor).clamp(0.5, 8.0);
-        let new = fit * self.zoom;
-        self.center = Some(world - (anchor - stage.center()) / new);
-    }
-
-    /// Zmiana powiekszenia z wycentrowaniem widoku na `focus` (prostokat w punktach ekranu).
-    fn zoom_onto(&mut self, stage: Rect, fit: f32, focus: Option<Rect>, factor: f32) {
-        match focus {
-            Some(focus) => {
-                self.zoom = (self.zoom * factor).clamp(0.5, 8.0);
-                self.center = Some(focus.center());
+/// Wybor miejsca na ekranie: siatka 3x3 jak pola na podgladzie; zwraca `true` po zmianie.
+pub(super) fn anchor_picker(ui: &mut egui::Ui, pal: &Palette, anchor: &mut Anchor, with_free: bool) -> bool {
+    let mut changed = false;
+    ui.horizontal(|ui| {
+        let (rect, _) = ui.allocate_exact_size(vec2(132.0, 78.0), Sense::hover());
+        ui.painter().rect_filled(rect, CornerRadius::same(7), pal.control_track.gamma_multiply(0.6));
+        let cell = rect.size() / 3.0;
+        for (i, option) in Anchor::CELLS.into_iter().enumerate() {
+            if option == Anchor::Free && !with_free {
+                continue;
             }
-            None => self.zoom_about(stage, fit, stage.center(), factor),
+            let min = rect.min + vec2((i % 3) as f32, (i / 3) as f32) * cell;
+            let area = Rect::from_min_size(min, cell).shrink(3.0);
+            let response = ui.interact(area, ui.scope_id().with(("anchor", i)), Sense::click()).on_hover_text(option.label());
+            let color = if *anchor == option {
+                pal.accent
+            } else if response.hovered() {
+                pal.secondary
+            } else {
+                pal.control_track
+            };
+            ui.painter().rect_filled(area, CornerRadius::same(4), color);
+            if response.on_hover_cursor(CursorIcon::PointingHand).clicked() && *anchor != option {
+                *anchor = option;
+                changed = true;
+            }
         }
-    }
-
-    /// Nie pozwala przewinac widoku poza monitor: na osi, na ktorej ekran miesci sie w calosci,
-    /// trzyma go na srodku, a na pozostalych - krawedz ekranu przy krawedzi podgladu.
-    fn clamp_to_screen(&mut self, stage: Rect, fit: f32, screen: Rect) {
-        let Some(center) = &mut self.center else { return };
-        let half_view = stage.size() / (fit * self.zoom) * 0.5;
-        for axis in 0..2 {
-            let (min, max) = (screen.min[axis] + half_view[axis], screen.max[axis] - half_view[axis]);
-            center[axis] = if min > max { screen.center()[axis] } else { center[axis].clamp(min, max) };
-        }
-    }
-
-    fn transform(&self, stage: Rect, fit: f32) -> ViewTransform {
-        ViewTransform { origin: stage.center(), center: self.center.unwrap_or_default(), zoom: fit * self.zoom }
-    }
-}
-
-/// Przeliczenie wspolrzednych ekranu na piksele podgladu.
-#[derive(Clone, Copy)]
-struct ViewTransform {
-    origin: Pos2,
-    center: Pos2,
-    zoom: f32,
-}
-
-impl ViewTransform {
-    fn x(&self, x: f32) -> f32 {
-        self.origin.x + (x - self.center.x) * self.zoom
-    }
-
-    fn y(&self, y: f32) -> f32 {
-        self.origin.y + (y - self.center.y) * self.zoom
-    }
-
-    fn rect(&self, r: Rect) -> Rect {
-        Rect::from_min_max(pos2(self.x(r.min.x), self.y(r.min.y)), pos2(self.x(r.max.x), self.y(r.max.y)))
-    }
+        ui.add_space(8.0);
+        ui.label(RichText::new(anchor.label()).color(pal.label));
+    });
+    changed
 }
 
 /// Skrot narysowany jako rzad klockow-klawiszy: [Ctrl] + [Shift] + [O].
@@ -1925,120 +1484,6 @@ fn keycap_toggle(ui: &mut egui::Ui, pal: &Palette, text: &str, on: &mut bool) {
     if keycap(ui, pal, text, *on).on_hover_cursor(CursorIcon::PointingHand).clicked() {
         *on = !*on;
     }
-}
-
-fn widget_context_menu(
-    ui: &mut egui::Ui,
-    id: u64,
-    pinned: bool,
-    kind: WidgetKind,
-    metric: Metric,
-    actions: &mut Vec<WidgetAction>,
-) {
-    if ui.button(if pinned { tr("Odepnij", "Unpin") } else { tr("Przypnij", "Pin") }).clicked() {
-        actions.push(WidgetAction::TogglePin(id));
-        ui.close();
-    }
-    ui.menu_button(tr("Typ karty", "Card type"), |ui| {
-        for option in WidgetKind::for_metric(metric) {
-            if ui.selectable_label(option == kind, option.label()).clicked() {
-                actions.push(WidgetAction::SetKind(id, option));
-                ui.close();
-            }
-        }
-    });
-    ui.menu_button(tr("Metryka", "Metric"), |ui| {
-        for option in Metric::ALL {
-            if ui.selectable_label(option == metric, option.label()).clicked() {
-                actions.push(WidgetAction::SetMetric(id, option));
-                ui.close();
-            }
-        }
-    });
-    ui.separator();
-    if ui.button(tr("Duplikuj", "Duplicate")).clicked() {
-        actions.push(WidgetAction::Duplicate(id));
-        ui.close();
-    }
-    if ui.button(tr("Na wierzch", "Bring to front")).clicked() {
-        actions.push(WidgetAction::BringToFront(id));
-        ui.close();
-    }
-    if ui.button(tr("Usuń", "Delete")).clicked() {
-        actions.push(WidgetAction::Delete(id));
-        ui.close();
-    }
-}
-
-/// Tlo monitora na podgladzie: ciemny gradient udajacy ekran gry i kropki siatki.
-/// Zrzut z gry w prostokacie ekranu - wypelnia go w calosci (przy innych proporcjach przyciety
-/// po srodku), lekko przyciemniony, zeby karty pozostaly czytelne.
-fn paint_screenshot(painter: &egui::Painter, screen: Rect, texture: &egui::TextureHandle) {
-    let [w, h] = texture.size().map(|v| v as f32);
-    let (screen_aspect, image_aspect) = (screen.width() / screen.height(), w / h);
-    let uv = if image_aspect > screen_aspect {
-        let span = screen_aspect / image_aspect;
-        Rect::from_min_max(pos2((1.0 - span) * 0.5, 0.0), pos2((1.0 + span) * 0.5, 1.0))
-    } else {
-        let span = image_aspect / screen_aspect;
-        Rect::from_min_max(pos2(0.0, (1.0 - span) * 0.5), pos2(1.0, (1.0 + span) * 0.5))
-    };
-    painter.image(texture.id(), screen, uv, Color32::from_gray(225));
-}
-
-fn paint_screen_backdrop(painter: &egui::Painter, screen: Rect, dot_spacing: f32) {
-    let mut mesh = Mesh::default();
-    let top = Color32::from_rgb(40, 66, 102);
-    let bottom = Color32::from_rgb(14, 20, 32);
-    mesh.colored_vertex(screen.left_top(), top);
-    mesh.colored_vertex(screen.right_top(), top);
-    mesh.colored_vertex(screen.left_bottom(), bottom);
-    mesh.colored_vertex(screen.right_bottom(), bottom);
-    mesh.add_triangle(0, 1, 2);
-    mesh.add_triangle(1, 3, 2);
-    painter.add(mesh);
-
-    let dot = Color32::from_white_alpha(20);
-    let mut y = screen.top();
-    while y <= screen.bottom() {
-        let mut x = screen.left();
-        while x <= screen.right() {
-            painter.circle_filled(pos2(x, y), 1.2, dot);
-            x += dot_spacing.max(8.0);
-        }
-        y += dot_spacing.max(8.0);
-    }
-    painter.rect_stroke(screen, CornerRadius::same(6), Stroke::new(2.0, Color32::from_white_alpha(50)), StrokeKind::Outside);
-}
-
-fn paint_selection(painter: &egui::Painter, rect: Rect, accent: Color32, pinned: bool, selected: bool, hovered: bool) {
-    let radius = CornerRadius::same(9);
-    if selected {
-        painter.rect_stroke(rect.expand(3.0), radius, Stroke::new(2.5, accent), StrokeKind::Outside);
-    } else if hovered {
-        painter.rect_stroke(rect.expand(2.0), radius, Stroke::new(1.5, Color32::from_white_alpha(150)), StrokeKind::Outside);
-    }
-
-    if pinned {
-        paint_pin_badge(painter, pos2(rect.right() - 10.0, rect.top() + 10.0), accent);
-    } else if selected || hovered {
-        // Uchwyt zmiany rozmiaru: trzy ukosne kreski w prawym dolnym rogu.
-        let corner = rect.max - vec2(3.0, 3.0);
-        let stroke = Stroke::new(1.8, Color32::from_white_alpha(200));
-        for i in 1..=3 {
-            let d = i as f32 * 3.5;
-            painter.line_segment([corner - vec2(d, 0.0), corner - vec2(0.0, d)], stroke);
-        }
-    }
-}
-
-/// Znaczek przypiecia (klodka) w rogu karty.
-fn paint_pin_badge(painter: &egui::Painter, center: Pos2, color: Color32) {
-    painter.circle_filled(center, 8.0, Color32::from_black_alpha(190));
-    let body = Rect::from_center_size(center + vec2(0.0, 1.5), vec2(7.0, 5.0));
-    painter.rect_filled(body, CornerRadius::same(1), color);
-    let shackle = Rect::from_center_size(center + vec2(0.0, -2.0), vec2(4.5, 5.5));
-    painter.rect_stroke(shackle, CornerRadius::same(2), Stroke::new(1.3, color), StrokeKind::Middle);
 }
 
 /// Lista wyboru urzadzenia (dysk / karta sieciowa): "Wszystkie" (pusty napis) albo jedno z `options`.

@@ -21,6 +21,7 @@ mod memory;
 mod network;
 mod nvapi;
 mod pawnio;
+mod whea;
 
 use crate::i18n::tr;
 
@@ -205,6 +206,9 @@ impl SensorHub {
         }
         let mut fps_monitor = fps::FpsMonitor::start().map_err(|err| issues.push((tr("Pomiar FPS", "FPS measurement"), err))).ok();
         let mut disk_sensor = disk::DiskSensor::new().map_err(|err| issues.push((tr("Dyski", "Disks"), err))).ok();
+        let mut whea = whea::WheaMonitor::new()
+            .map_err(|err| issues.push((tr("Błędy sprzętowe (WHEA)", "Hardware errors (WHEA)"), err)))
+            .ok();
         let mut network_sensor = network::NetworkSensor::default();
         let (mut fan_monitor, fan_issues) = fans::FanMonitor::new();
         issues.extend(fan_issues);
@@ -222,6 +226,7 @@ impl SensorHub {
             let cpu = cpu_load.as_mut().map(|s| s.read()).unwrap_or_default();
             let temp = cpu_temp.as_mut().and_then(|s| s.read());
             let cpu_power = cpu_temp.as_mut().and_then(|s| s.read_power());
+            let cpu_voltage = cpu_temp.as_mut().and_then(|s| s.read_voltage());
             let gpu_reading = gpu.as_ref().map(|g| g.read()).unwrap_or_default();
             let ram = memory::read();
             let (disk_name, adapter_name) = self.devices.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
@@ -247,6 +252,8 @@ impl SensorHub {
                     (Metric::CpuTemp, temp),
                     (Metric::CpuClock, cpu.clock_mhz),
                     (Metric::CpuPower, cpu_power),
+                    (Metric::CpuVoltage, cpu_voltage),
+                    (Metric::WheaErrors, whea.as_mut().map(|w| w.read())),
                     (Metric::GpuLoad, g.load_pct),
                     (Metric::GpuTemp, g.temp_c),
                     (Metric::GpuHotspot, g.hotspot_c),
@@ -254,6 +261,7 @@ impl SensorHub {
                     (Metric::GpuClock, g.clock_mhz),
                     (Metric::GpuMemClock, g.memory_clock_mhz),
                     (Metric::GpuPower, g.power_w),
+                    (Metric::GpuVoltage, g.voltage_mv),
                     (Metric::GpuFan, g.fan_pct),
                     (Metric::VramUsage, vram_pct),
                     (Metric::Fps, frames.fps),
@@ -273,6 +281,8 @@ impl SensorHub {
                 for (metric, value) in values {
                     data.push(metric, value, history_len);
                 }
+                let problems = crate::health::problems(&data).len() as f32;
+                data.push(Metric::Status, Some(problems), history_len);
                 data.vram_used_mb = gpu_reading.vram_used_mb;
                 data.vram_total_mb = gpu_reading.vram_total_mb;
                 data.ram_total_gb = ram.total_gb;
