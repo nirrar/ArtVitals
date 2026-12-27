@@ -1,0 +1,236 @@
+<!DOCTYPE html>
+<html lang="__ARTVITALS_LANG__" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ArtVitals</title>
+<style>__ARTVITALS_STYLE__</style>
+<style>
+/* A = "przed" (pomaranczowy), B = "po" (niebieski) - w calym dokumencie. */
+.pair { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-bottom: 18px; }
+.side { border-top: 4px solid var(--c); }
+.side h2 { font-size: 18px; } .side .chips { margin-top: 10px; } .side .chip { background: var(--raise); }
+.vs { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; margin-top: 4px; }
+.vs .to { font-size: 30px; font-weight: 640; letter-spacing: -.02em; line-height: 1.2; }
+.vs .from { color: var(--ink-2); font-size: 15px; }
+.delta { font-weight: 640; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.delta.good { color: var(--good-ink); } .delta.bad { color: var(--bad-ink); } .delta.same { color: var(--ink-2); font-weight: 500; }
+:root { --good-ink: #3ecf57; --bad-ink: #ff7b7b; } :root[data-theme="light"] { --good-ink: #007a14; --bad-ink: #c4262a; }
+.tiles.four { grid-template-columns: repeat(4, minmax(0, 1fr)); margin-bottom: 18px; }
+td.group { color: var(--ink-2); font-size: 12.5px; padding-top: 16px; } td b { font-weight: 640; }
+.limit-row { display: grid; grid-template-columns: 70px 1fr; align-items: center; gap: 10px; } .limit-row .seg { margin: 6px 0; }
+@media (max-width: 900px) { .tiles.four { grid-template-columns: 1fr 1fr; } }
+@media (max-width: 560px) { .pair { grid-template-columns: 1fr; } th, td { padding: 7px 6px; } }
+</style>
+</head>
+<body>
+<main id="app"></main>
+<div class="tip" id="tip" role="status"></div>
+<script type="application/json" id="before">__ARTVITALS_BEFORE__</script>
+<script type="application/json" id="after">__ARTVITALS_AFTER__</script>
+<script>
+"use strict";
+// Porownanie dwoch sesji. Definicje (percentyle, zaciecia) musza byc takie jak w report.html.
+// Teksty z danych trafiaja do strony tylko przez textContent.
+const LANG = document.documentElement.lang, PL = LANG === "pl", tr = (pl, en) => PL ? pl : en;
+const nf = (v, d = 0) => v == null || !isFinite(v) ? "—" : v.toLocaleString(LANG, { minimumFractionDigits: d, maximumFractionDigits: d });
+const clock = s => { s = Math.max(0, Math.round(s)); const h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60; return (h ? h + ":" + String(m).padStart(2, "0") : m) + ":" + String(s % 60).padStart(2, "0"); };
+const css = name => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+const add = (parent, ...kids) => { parent.append(...kids.filter(k => k != null)); return parent; };
+const pct = (sorted, p) => sorted[Math.min(sorted.length, Math.max(1, Math.ceil(sorted.length * p))) - 1];
+const lower = (a, x) => { let lo = 0, hi = a.length; while (lo < hi) { const m = lo + hi >> 1; a[m] < x ? lo = m + 1 : hi = m; } return lo; };
+
+// ------------------------------------------------------------------ dane
+function load(id) {
+  const D = JSON.parse(document.getElementById(id).textContent), bytes = text => Uint8Array.from(atob(text || ""), c => c.charCodeAt(0));
+  const FT = new Float32Array(bytes(D.frames).buffer), REAL = bytes(D.real), N = FT.length, FX = new Float64Array(N);
+  let t = 0, j = 0, sum = 0, stutters = 0, mean = 0;
+  for (let i = 0; i < N; i++) {
+    t += FT[i] / 1000;
+    if (j < D.jumps.length && D.jumps[j][0] === i) t = D.jumps[j++][1];
+    FX[i] = t;
+    if (i >= 60) { mean = sum / 60; if (FT[i] > 2.5 * mean && FT[i] - mean > 4) stutters++; sum -= FT[i - 60]; }
+    sum += FT[i];
+  }
+  const S = { D, FT, FX, N, end: Math.max(D.duration, .1), fg: REAL.length > 0, stat: {} };
+  if (N > 1) {
+    const sorted = FT.slice().sort(); let total = 0; for (const v of sorted) total += v;
+    let real = 0; for (const r of REAL) real += r;
+    Object.assign(S.stat, { fps: 1000 * N / total, low1: 1000 / pct(sorted, .99), low01: 1000 / pct(sorted, .999), worst: sorted[N - 1], stutters: stutters / (S.end / 60) });
+    if (S.fg) S.stat.base = 1000 * real / total;
+  }
+  for (const [key, m] of Object.entries(D.metrics)) {
+    const v = m.v.filter(x => x != null); if (!v.length) continue;
+    S.stat[key] = v.reduce((a, b) => a + b, 0) / v.length; S.stat[key + ":max"] = v.reduce((a, b) => Math.max(a, b), -Infinity);
+  }
+  if (S.stat.fps && S.stat.gpu_power) S.stat.perWatt = S.stat.fps / S.stat.gpu_power;
+  return S;
+}
+const A = load("before"), B = load("after"), END = Math.max(A.end, B.end);
+const NAME = [tr("Przed", "Before"), tr("Po", "After")], COLOR = ["--orange", "--blue"];
+
+// ------------------------------------------------------------------ roznice
+// dir: 1 = wiecej lepiej, -1 = mniej lepiej, 0 = bez oceny; abs = roznica w jednostkach (procent stopni nic nie znaczy).
+// min = najmniejsza roznica warta oceny: % albo jednostki przy abs.
+const ROWS = [
+  [tr("Płynność", "Smoothness")],
+  ["fps", tr("Średni FPS", "Average FPS"), "", 1], ["base", tr("FPS bez generatora", "FPS without generated frames"), "", 1], ["low1", "1% low", "", 1, { min: 3 }], ["low01", "0.1% low", "", 1, { min: 5 }],
+  ["stutters", tr("Zacięcia na minutę", "Stutters per minute"), "", -1, { d: 1, abs: true, min: .5 }], ["worst", tr("Najdłuższa klatka", "Longest frame"), " ms", 0, { d: 1 }],
+  [tr("Karta graficzna", "Graphics card")],
+  ["perWatt", tr("FPS na wat", "FPS per watt"), "", 1, { d: 2 }], ["gpu_clock", tr("Zegar", "Clock"), " MHz", 1, { min: 1 }], ["gpu_mem_clock", tr("Zegar pamięci", "Memory clock"), " MHz", 1, { min: 1 }],
+  ["gpu_power", tr("Pobór mocy", "Power draw"), " W", -1], ["gpu_voltage", tr("Napięcie", "Voltage"), " mV", 0], ["gpu_load", tr("Obciążenie", "Load"), "%", 0, { abs: true, unit: tr(" pkt", " pts") }],
+  ["gpu_temp", tr("Temperatura", "Temperature"), "°C", -1, { abs: true, min: 1.5 }], ["gpu_temp:max", tr("Najwyższa temperatura", "Peak temperature"), "°C", -1, { abs: true, min: 1.5 }], ["gpu_hotspot:max", tr("Najwyższy hotspot", "Peak hotspot"), "°C", -1, { abs: true, min: 1.5 }], ["gpu_mem_temp:max", tr("Najwyższa temperatura pamięci", "Peak memory temperature"), "°C", -1, { abs: true, min: 1.5 }], ["gpu_fan", tr("Wentylator", "Fan"), "%", 0, { abs: true, unit: tr(" pkt", " pts") }],
+  [tr("Procesor i pamięć", "Processor and memory")],
+  ["cpu_clock", tr("Zegar CPU", "CPU clock"), " MHz", 1, { min: 1 }], ["cpu_power", tr("Pobór mocy CPU", "CPU power draw"), " W", -1], ["cpu_voltage", tr("Napięcie CPU", "CPU voltage"), " mV", 0], ["cpu_load", tr("Obciążenie CPU", "CPU load"), "%", 0, { abs: true, unit: tr(" pkt", " pts") }],
+  ["cpu_temp", tr("Temperatura CPU", "CPU temperature"), "°C", -1, { abs: true, min: 1.5 }], ["cpu_temp:max", tr("Najwyższa temperatura CPU", "Peak CPU temperature"), "°C", -1, { abs: true, min: 1.5 }], ["whea_errors:max", tr("Błędy sprzętowe (WHEA)", "Hardware errors (WHEA)"), "", -1, { abs: true, min: .5 }],
+  ["vram_usage:max", tr("Najwyższe zajęcie VRAM", "Peak VRAM usage"), "%", 0, { abs: true, unit: tr(" pkt", " pts") }], ["ram_usage:max", tr("Najwyższe zajęcie RAM", "Peak RAM usage"), "%", 0, { abs: true, unit: tr(" pkt", " pts") }],
+];
+const row = key => ROWS.find(r => r[0] === key);
+function compare([key, label, unit, dir, o = {}]) {
+  const a = A.stat[key], b = B.stat[key]; if (a == null || b == null) return null;
+  const diff = b - a, share = a ? diff / a * 100 : null, d = o.d ?? 0, size = Math.abs(o.abs ? diff : share ?? (diff ? Infinity : 0));
+  const small = size < (o.min ?? (o.abs ? 1 : 2)), sign = v => v > 0 ? "+" : v < 0 ? "−" : "";
+  const dd = o.abs ? Math.max(d, 1) : d, amount = sign(+diff.toFixed(dd)) + nf(Math.abs(diff), dd) + (o.unit ?? unit);
+  const percent = o.abs || share == null ? "" : sign(+share.toFixed(1)) + nf(Math.abs(share), 1) + "%";
+  const level = small || !dir ? "same" : diff * dir > 0 ? "good" : "bad";
+  const verdict = small ? tr("bez zmian", "no change") : { good: tr("lepiej", "better"), bad: tr("gorzej", "worse"), same: "" }[level];
+  return { label, from: nf(a, d) + unit, to: nf(b, d) + unit, amount, percent, level, verdict, share, diff };
+}
+const mark = { good: "✓ ", bad: "✗ ", same: "" };
+
+// ------------------------------------------------------------------ wykresy
+const charts = [], tip = document.getElementById("tip");
+const hideTip = () => tip.classList.remove("on");
+function ticks(max, n = 4) { const rough = max / n, p = 10 ** Math.floor(Math.log10(rough)), step = [1, 2, 2.5, 5, 10].map(k => k * p).find(s => s >= rough); return Array.from({ length: Math.ceil(max / step - 1e-9) + 1 }, (_, i) => +(i * step).toPrecision(6)); }
+function canvas2d(c) { const r = c.parentElement.getBoundingClientRect(), k = Math.max(1, devicePixelRatio || 1); c.width = Math.round(r.width * k); c.height = Math.round(r.height * k); const g = c.getContext("2d"); g.scale(k, k); g.clearRect(0, 0, r.width, r.height); return [g, r.width, r.height]; }
+/// Srednie w rownych przedzialach czasu; FPS z klatek, reszta z probek.
+function series(S, key, bins) {
+  const step = Math.max(key === "fps" ? .5 : .01, END / bins), out = [];
+  if (key === "fps") {
+    let i = 0;
+    for (let t = 0; t < S.end - 1e-6; t += step) { let n = 0, sum = 0; const to = Math.min(S.end, t + step); while (i < S.N && S.FX[i] < to) { n++; sum += S.FT[i++]; } if (to - t < step * .5 && out.length) break; out.push([(t + to) / 2, n ? 1000 * n / sum : null]); }
+    return out;
+  }
+  const m = S.D.metrics[key]; if (!m) return out;
+  const T = S.D.t, group = Math.max(1, Math.ceil(T.length / bins));
+  for (let i = 0; i < T.length; i += group) { let s = 0, n = 0; for (let j = i; j < Math.min(T.length, i + group); j++) if (m.v[j] != null) { s += m.v[j]; n++; } out.push([T[Math.min(T.length - 1, i + (group >> 1))], n ? s / n : null]); }
+  return out;
+}
+function chart(title, key, unit, size, fromZero) {
+  const root = el("section", "card " + size), plot = el("div", "plot" + (size === "w12" ? " tall" : " small")), base = el("canvas"), over = el("canvas"), legend = el("div", "legend");
+  const items = [0, 1].map(i => { const k = el("span", "key"), v = el("b"); k.style.background = `var(${COLOR[i]})`; legend.append(add(el("span"), k, document.createTextNode(NAME[i] + " "), v)); return v; });
+  add(root, add(el("div", "head"), el("h2", "", title)), legend, add(plot, base, over));
+  plot.tabIndex = 0; plot.setAttribute("role", "img"); plot.setAttribute("aria-label", title + ". " + tr("Strzałki przesuwają celownik.", "Arrow keys move the crosshair."));
+  const L = 48, R = 14, TOP = 10, BOT = 24, near = (pts, t) => { let best = null; for (const p of pts) if (best == null || Math.abs(p[0] - t) < Math.abs(best[0] - t)) best = p; return best && Math.abs(best[0] - t) < END / 20 ? best : null; };
+  let data = [], y = null, w = 0, hover = null;
+  const x = t => L + t / END * (w - L - R);
+  const self = {
+    draw() {
+      const [g, width, h] = canvas2d(base); w = width; data = [A, B].map(S => series(S, key, Math.max(60, (w - L - R) / 4)));
+      const all = data.flat().map(p => p[1]).filter(v => v != null); if (!all.length) return;
+      const hi = all.reduce((a, b) => Math.max(a, b)), lo = all.reduce((a, b) => Math.min(a, b)), bottom = h - BOT;
+      // Napiecie i temperatura zmieniaja sie o kilka procent - os od zera splaszczylaby roznice.
+      const from = fromZero ? 0 : Math.max(0, lo - (hi - lo || hi * .1) * .4), yt0 = ticks(hi * 1.04 - from || 1), step = yt0[1], start = Math.floor(from / step) * step;
+      const yt = []; for (let v = start; ; v += step) { yt.push(+v.toPrecision(8)); if (v >= hi * 1.01) break; }
+      const max = yt[yt.length - 1]; y = v => bottom - (v - start) / (max - start) * (bottom - TOP);
+      g.font = "12px system-ui, 'Segoe UI', sans-serif"; g.textBaseline = "middle";
+      for (const v of yt) { g.strokeStyle = css(v === start ? "--axis" : "--grid"); g.beginPath(); g.moveTo(L, Math.round(y(v)) + .5); g.lineTo(w - R, Math.round(y(v)) + .5); g.stroke(); g.fillStyle = css("--ink-2"); g.textAlign = "right"; g.fillText(nf(v, v % 1 ? 1 : 0), L - 8, y(v)); }
+      const want = END / Math.max(2, w / 90), ts = [1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600].find(s => s >= want) || 7200; g.textAlign = "center";
+      for (let t = 0; t <= END + 1e-6; t += ts) if (x(t) < w - R - 10) g.fillText(clock(t), x(t), h - 9);
+      g.lineJoin = g.lineCap = "round"; g.lineWidth = 2;
+      data.forEach((pts, i) => { g.strokeStyle = css(COLOR[i]); g.beginPath(); let pen = false; for (const [t, v] of pts) { if (v == null) { pen = false; continue; } pen ? g.lineTo(x(t), y(v)) : g.moveTo(x(t), y(v)); pen = true; } g.stroke(); });
+      self.over();
+    },
+    over() {
+      const [g, , h] = canvas2d(over), found = hover == null ? null : data.map(pts => near(pts, hover));
+      items.forEach((v, i) => { const S = [A, B][i], p = found && found[i]; v.textContent = found ? (p && p[1] != null ? nf(p[1]) + unit : "—") : tr("śr. ", "avg ") + nf(S.stat[key]) + unit; });
+      if (!found || !y) return;
+      g.strokeStyle = css("--axis"); g.beginPath(); g.moveTo(Math.round(x(hover)) + .5, TOP); g.lineTo(Math.round(x(hover)) + .5, h - BOT); g.stroke();
+      found.forEach((p, i) => { if (!p || p[1] == null) return; g.fillStyle = css("--card"); g.beginPath(); g.arc(x(p[0]), y(p[1]), 6, 0, 7); g.fill(); g.fillStyle = css(COLOR[i]); g.beginPath(); g.arc(x(p[0]), y(p[1]), 4, 0, 7); g.fill(); });
+    },
+  };
+  const at = (t, cx, cy) => {
+    hover = Math.min(END, Math.max(0, t)); self.over();
+    tip.replaceChildren(el("div", "when", clock(hover)), ...data.map((pts, i) => { const p = near(pts, hover), k = el("span", "key"); k.style.background = css(COLOR[i]); return add(el("div"), k, el("b", "", p && p[1] != null ? nf(p[1]) + unit : "—"), document.createTextNode(NAME[i])); }));
+    const tw = tip.offsetWidth; tip.style.left = (cx + 16 + tw > innerWidth ? cx - tw - 16 : cx + 16) + "px"; tip.style.top = Math.max(8, cy - 30) + "px"; tip.classList.add("on");
+  };
+  const leave = () => { hover = null; self.over(); hideTip(); };
+  plot.addEventListener("pointermove", e => { const r = plot.getBoundingClientRect(); at((e.clientX - r.left - L) / (r.width - L - R) * END, e.clientX, e.clientY); });
+  plot.addEventListener("pointerleave", leave); plot.addEventListener("blur", leave);
+  plot.addEventListener("keydown", e => { const d = { ArrowLeft: -1, ArrowRight: 1 }[e.key]; if (!d) return; e.preventDefault(); const r = plot.getBoundingClientRect(); at((hover ?? END / 2) + d * END / 100, r.left + x(hover ?? END / 2), r.top + 60); });
+  charts.push(self); return root;
+}
+
+// ------------------------------------------------------------------ strona
+const app = document.getElementById("app"), games = [A, B].map(S => S.D.game || tr("Sesja bez gry", "Session without a game"));
+document.title = tr("Porównanie", "Comparison") + " · " + games[1] + " · ArtVitals";
+{
+  const top = el("header", "top"), theme = el("button", "btn"), print = el("button", "btn", tr("Drukuj / PDF", "Print / PDF")), root = document.documentElement; theme.type = print.type = "button";
+  const apply = t => { root.dataset.theme = t; theme.textContent = t === "dark" ? tr("Jasny motyw", "Light theme") : tr("Ciemny motyw", "Dark theme"); }, redraw = () => charts.forEach(c => c.draw());
+  apply(matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark");
+  theme.addEventListener("click", () => { apply(root.dataset.theme === "dark" ? "light" : "dark"); redraw(); }); print.addEventListener("click", () => window.print());
+  let before = null; addEventListener("beforeprint", () => { before = root.dataset.theme; apply("light"); redraw(); }); addEventListener("afterprint", () => { apply(before); redraw(); });
+  add(app, add(top, add(el("div", "names"), el("div", "eyebrow", tr("ArtVitals · porównanie nagrań", "ArtVitals · recording comparison")), el("h1", "", games[0] === games[1] ? games[1] : games.join(" / "))), theme, print));
+  const pair = el("div", "pair");
+  [A, B].forEach((S, i) => {
+    const side = el("div", "card side"), chips = el("div", "chips"), chip = (k, v) => v && chips.append(add(el("div", "chip"), el("span", "", k), document.createTextNode(v)));
+    side.style.setProperty("--c", `var(${COLOR[i]})`);
+    chip(tr("Data", "Date"), S.D.date.slice(0, 16)); chip(tr("Czas", "Length"), clock(S.end)); chip("GPU", S.D.gpu); chip("CPU", S.D.cpu && S.D.cpu.replace(/\((R|TM)\)/g, ""));
+    pair.append(add(side, el("h2", "", NAME[i]), chips));
+  });
+  app.append(pair);
+}
+const warnings = [];
+if (games[0] !== games[1]) warnings.push([tr("To dwie różne gry", "These are two different games"), tr("Różnice pokazują grę, a nie zmianę ustawień.", "The differences reflect the game, not the settings.")]);
+if (Math.max(A.end, B.end) > 1.5 * Math.min(A.end, B.end)) warnings.push([tr("Nagrania mają różną długość", "The recordings have different lengths"), tr("Ustaw stałą długość nagrania i nagraj ten sam fragment gry.", "Set a fixed recording length and record the same part of the game.")]);
+if (Math.min(A.end, B.end) < 30) warnings.push([tr("Krótkie nagranie", "Short recording"), tr("Poniżej 30 s wynik mocno zależy od przypadku, zwłaszcza 1% i 0.1% low.", "Under 30 s the result depends heavily on chance, especially 1% and 0.1% lows.")]);
+if (A.fg !== B.fg) warnings.push([tr("Generator klatek działał tylko w jednym nagraniu", "Frame generation was on in only one recording"), tr("Średni FPS nie jest porównywalny.", "The average FPS is not comparable.")]);
+if ((A.N > 1) !== (B.N > 1)) warnings.push([tr("Jedno nagranie nie ma pomiaru FPS", "One recording has no FPS data"), tr("Porównane są tylko odczyty sprzętu.", "Only the hardware readings are compared.")]);
+
+const tiles = el("div", "tiles four");
+for (const key of ["fps", "low1", "perWatt", "gpu_power", "gpu_temp", "gpu_clock", "cpu_temp", "cpu_power"]) {
+  if (tiles.children.length === 4) break;
+  const c = compare(row(key)); if (!c) continue;
+  const delta = el("div", "delta " + c.level, mark[c.level] + (c.percent || c.amount) + (c.verdict ? " · " + c.verdict : ""));
+  tiles.append(add(el("div", "card tile"), el("div", "label", c.label), add(el("div", "vs"), el("span", "to", c.to), el("span", "from", tr("było ", "was ") + c.from)), delta));
+}
+if (tiles.children.length) app.append(tiles);
+const grid = el("div", "grid"); app.append(grid);
+if (warnings.length) grid.append(add(el("section", "card w12"), el("h2", "", tr("Zanim wyciągniesz wnioski", "Before drawing conclusions")), add(el("ul", "insights"), ...warnings.map(([title, text]) => add(el("li"), el("span", "badge warning", "!"), add(el("div"), el("b", "", title), el("span", "sub", text)))))));
+if (A.N > 1 || B.N > 1) grid.append(chart("FPS", "fps", "", "w12", true));
+{
+  const root = el("section", "card w12"), table = el("table"), head = el("tr"), body = el("tbody");
+  [tr("Średnie z całego nagrania", "Averages of the whole recording"), ...NAME, tr("Różnica", "Difference"), "%", tr("Ocena", "Verdict")].forEach(h => head.append(el("th", "", h)));
+  let group = null;
+  for (const r of ROWS) {
+    if (r.length === 1) { group = r[0]; continue; }
+    const c = compare(r); if (!c) continue;
+    if (group) { const g = el("td", "group", group); g.colSpan = 6; body.append(add(el("tr"), g)); group = null; }
+    body.append(add(el("tr"), el("td", "", c.label), el("td", "", c.from), add(el("td"), el("b", "", c.to)), el("td", "", c.amount), el("td", "", c.percent || "—"), add(el("td"), el("span", "delta " + c.level, c.verdict ? mark[c.level] + c.verdict : "—"))));
+  }
+  add(root, el("h2", "", tr("Przed i po", "Before and after")), el("p", "sub", tr("Małe różnice (zwykle do 2%) to normalny rozrzut między nagraniami, więc nie są oceniane.", "Small differences (usually up to 2%) are normal variation between recordings, so they are not rated.")), add(el("div", "scroll"), add(table, add(el("thead"), head), body)));
+  root.lastChild.style.maxHeight = "none"; grid.append(root);
+}
+if (A.D.gpuLimit || B.D.gpuLimit) {
+  const root = el("section", "card w12"), colors = ["--axis", "--green", "--violet", "--yellow", "--critical", "--aqua"], used = new Set(), legend = el("div", "legend");
+  // Nazwy z nowszego nagrania - oba moga byc w innych jezykach, numery sa wspolne.
+  const names = PL ? ["Brak", "Zapas", "Napięcie", "Moc", "Temp.", "Inny"] : ["None", "Headroom", "Voltage", "Power", "Temp.", "Other"];
+  add(root, el("h2", "", tr("Co ograniczało zegar GPU", "What held the GPU clock back")));
+  [A, B].forEach((S, i) => {
+    const v = (S.D.gpuLimit ? S.D.gpuLimit.v : []).filter(x => x != null), seg = el("div", "seg");
+    names.forEach((name, k) => { const s = v.filter(x => x === k).length / (v.length || 1) * 100; if (!s) return; used.add(k); const d = el("div"); d.style.cssText = `flex:${s} 1 0;padding:0;background:var(${colors[k]})`; const text = `${NAME[i]}: ${name} ${nf(s)}%`; d.title = text; d.setAttribute("role", "img"); d.setAttribute("aria-label", text); seg.append(d); });
+    root.append(add(el("div", "limit-row"), el("span", "label", NAME[i]), v.length ? seg : el("span", "sub", tr("brak danych (nagranie ze starszej wersji)", "no data (recorded with an older version)"))));
+  });
+  const share = (S, k) => { const v = (S.D.gpuLimit ? S.D.gpuLimit.v : []).filter(x => x != null); return v.length ? nf(v.filter(x => x === k).length / v.length * 100) + "%" : "—"; };
+  for (const k of used) { const key = el("span", "key box"); key.style.background = `var(${colors[k]})`; legend.append(add(el("span"), key, document.createTextNode(names[k] + " "), el("b", "", share(A, k) + " → " + share(B, k)))); }
+  grid.append(add(root, legend));
+}
+for (const [key, title, unit] of [["gpu_clock", tr("Zegar GPU [MHz]", "GPU clock [MHz]"), " MHz"], ["gpu_power", tr("Pobór mocy GPU [W]", "GPU power [W]"), " W"], ["gpu_temp", tr("Temperatura GPU [°C]", "GPU temperature [°C]"), "°C"], ["gpu_voltage", tr("Napięcie GPU [mV]", "GPU voltage [mV]"), " mV"], ["cpu_clock", tr("Zegar CPU [MHz]", "CPU clock [MHz]"), " MHz"], ["cpu_power", tr("Pobór mocy CPU [W]", "CPU power [W]"), " W"], ["cpu_temp", tr("Temperatura CPU [°C]", "CPU temperature [°C]"), "°C"], ["cpu_voltage", tr("Napięcie CPU [mV]", "CPU voltage [mV]"), " mV"]])
+  if (A.stat[key] != null || B.stat[key] != null) grid.append(chart(title, key, unit, "w6", key.endsWith("power")));
+app.append(el("footer", "", `ArtVitals ${B.D.version} · ` + tr("wykresy zaczynają się w tej samej chwili od startu nagrań · 1% i 0.1% low z percentyla czasu klatki", "charts are aligned to the start of each recording · 1% and 0.1% lows are frame time percentiles")));
+let timer = 0; addEventListener("resize", () => { clearTimeout(timer); timer = setTimeout(() => charts.forEach(c => c.draw()), 80); });
+charts.forEach(c => c.draw());
+</script>
+</body>
+</html>

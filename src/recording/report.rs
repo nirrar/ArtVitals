@@ -8,9 +8,9 @@ use std::fmt::Write as _;
 
 use super::{FRAME_GAP_S, Session, display_name};
 use crate::i18n::{Lang, current};
-use crate::metrics::{Device, Metric};
+use crate::metrics::{Device, GpuLimit, Metric};
 
-const TEMPLATE: &str = include_str!("report.html");
+pub(super) const TEMPLATE: &str = include_str!("report.html");
 const DATA_MARKER: &str = "__ARTVITALS_DATA__";
 
 pub(super) fn render(session: &Session) -> String {
@@ -36,7 +36,7 @@ fn data_json(session: &Session) -> String {
     let times: Vec<String> = session.samples.iter().map(|s| format!("{:.2}", s.t)).collect();
     let _ = write!(json, r#","t":[{}],"metrics":{{"#, times.join(","));
     // FPS i lows raport liczy sam z klatek - probki z kart mialyby inne okno czasu.
-    let recorded = Metric::ALL.into_iter().filter(|m| m.device() != Device::Game && session.values(*m).next().is_some());
+    let recorded = Metric::ALL.into_iter().filter(|m| m.device() != Device::Game && !m.is_state() && session.values(*m).next().is_some());
     for (i, metric) in recorded.enumerate() {
         let values: Vec<String> = session.samples.iter().map(|s| number(s.values[metric.index()], 2)).collect();
         let (warn, crit) = metric.default_thresholds();
@@ -52,9 +52,16 @@ fn data_json(session: &Session) -> String {
             values.join(","),
         );
     }
+    json.push('}');
+    // Powod ograniczenia to slowo, a nie wielkosc - osobno, zeby nie liczyc mu sredniej.
+    if session.values(Metric::GpuLimit).next().is_some() {
+        let names: Vec<String> = GpuLimit::ALL.into_iter().map(|limit| string(limit.label())).collect();
+        let values: Vec<String> = session.samples.iter().map(|s| number(s.values[Metric::GpuLimit.index()], 0)).collect();
+        let _ = write!(json, r#","gpuLimit":{{"names":[{}],"v":[{}]}}"#, names.join(","), values.join(","));
+    }
     let real: Vec<u8> = session.real.iter().map(|r| u8::from(*r)).collect();
     let bytes: Vec<u8> = session.frames.iter().flat_map(|(_, ms)| ms.to_le_bytes()).collect();
-    let _ = write!(json, r#"}},"frames":"{}","real":"{}","jumps":[{}]}}"#, base64(&bytes), base64(&real), jumps(session).join(","));
+    let _ = write!(json, r#","frames":"{}","real":"{}","jumps":[{}]}}"#, base64(&bytes), base64(&real), jumps(session).join(","));
     json
 }
 

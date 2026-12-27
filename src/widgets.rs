@@ -17,7 +17,7 @@ use eframe::egui::{
 use crate::config::{self, ExtraChart, SEPARATE_CHART_HEIGHT, WidgetConfig, WidgetFooter, WidgetIcon, WidgetKind};
 use crate::health;
 use crate::i18n::tr;
-use crate::metrics::{Device, Metric};
+use crate::metrics::{Device, GpuLimit, Metric};
 use crate::sensors::SensorData;
 
 const CARD_FILL: Color32 = Color32::from_rgb(12, 22, 38);
@@ -57,6 +57,9 @@ pub fn accent_color(widget: &WidgetConfig) -> Color32 {
 /// Kolor wartosci zalezny od progow - plynne przejscie zamiast skoku.
 pub fn value_color(widget: &WidgetConfig, value: f32) -> Color32 {
     let accent = accent_color(widget);
+    if widget.metric.is_state() {
+        return state_color(value).unwrap_or(accent);
+    }
     // Dla metryk "nizej = gorzej" (FPS) odwracamy znak - wtedy ta sama logika dziala dla obu kierunkow.
     let sign = if widget.metric.higher_is_worse() { 1.0 } else { -1.0 };
     let (value, warn, crit) = (value * sign, widget.warn_threshold * sign, widget.crit_threshold * sign);
@@ -86,12 +89,20 @@ fn alpha(color: Color32, opacity: f32) -> Color32 {
     color.gamma_multiply(opacity.clamp(0.0, 1.0))
 }
 
+/// Limit temperatury to jedyny powod, na ktory warto zareagowac - reszta jest normalna praca karty.
+fn state_color(value: f32) -> Option<Color32> {
+    (GpuLimit::from_value(value) == GpuLimit::Thermal).then_some(WARN_COLOR)
+}
+
 /// Kolor dodatkowej metryki - wg jej domyslnych progow (karta ma progi tylko dla glownej).
 fn extra_color(metric: Metric, value: Option<f32>) -> Color32 {
     let Some(v) = value else { return TEXT_MUTED };
     // Pelne obciazenie GPU to normalna praca gry, a dodatkowa metryka nie ma wlasnych progow do zmiany.
     if metric == Metric::GpuLoad {
         return TEXT_PRIMARY;
+    }
+    if metric.is_state() {
+        return state_color(v).unwrap_or(TEXT_PRIMARY);
     }
     let (warn, crit) = metric.default_thresholds();
     let sign = if metric.higher_is_worse() { 1.0 } else { -1.0 };
@@ -325,6 +336,10 @@ fn strip_value_text(data: &SensorData, metric: Metric, value: Option<f32>, worst
         let used = if worst_case { total } else { used };
         return (format!("{used:.1}/{total:.1}"), "GB");
     }
+    if worst_case && metric.is_state() {
+        let longest = GpuLimit::ALL.into_iter().map(GpuLimit::label).max_by_key(|label| label.chars().count());
+        return (longest.unwrap_or_default().to_owned(), "");
+    }
     let value = if worst_case { Some(value.unwrap_or(0.0).max(metric.range().1)) } else { value };
     match value {
         Some(v) => {
@@ -362,7 +377,7 @@ fn strip_items(data: &SensorData, widget: &WidgetConfig, values: &WidgetValues, 
     let color = values.primary.map(|v| value_color(widget, v)).unwrap_or(TEXT_MUTED);
     push_strip_value(&mut items, strip_value_text(data, widget.metric, values.primary, worst_case), color);
 
-    if style.show_min_max {
+    if style.show_min_max && !widget.metric.is_state() {
         let stats = if worst_case {
             let max = widget.metric.range().1;
             Some((max, max))
@@ -392,7 +407,7 @@ fn strip_items(data: &SensorData, widget: &WidgetConfig, values: &WidgetValues, 
         push_strip_value(&mut items, strip_value_text(data, *metric, *value, worst_case), color);
     }
 
-    if style.sparkline {
+    if style.sparkline && !widget.metric.is_state() {
         items.push(if style.separators { StripItem::Separator } else { StripItem::Gap(0.6) });
         items.push(StripItem::Sparkline);
     }
@@ -928,7 +943,12 @@ fn paint_number_card(
     let footer_h = footer_height(widget, text);
     let bottom = area.bottom() - if footer_h > 0.0 { footer_h + 3.0 * scale } else { 0.0 };
     let value_area = Rect::from_min_max(pos2(area.left(), top), pos2(area.right(), bottom));
-    let value_size = (value_area.height() * 0.95).clamp(10.0, 120.0);
+    let mut value_size = (value_area.height() * 0.95).clamp(10.0, 120.0);
+    if widget.metric.is_state() {
+        // Slowo jest dluzsze niz liczba - zmniejszamy je do szerokosci karty (~0.6 czcionki na litere).
+        let letters = format_value(widget.metric, values.primary).chars().count().max(1) as f32;
+        value_size = value_size.min(value_area.width() / (letters * 0.6));
+    }
     let value_rect = pc.painter.text(
         value_area.left_center(),
         Align2::LEFT_CENTER,
@@ -1392,5 +1412,57 @@ mod tests {
         assert!(measure(&widget) > with_extras);
         widget.set_strip_font(32.0);
         assert!(measure(&widget) > with_extras * 1.5);
+    }
+
+    /// Kazda metryka na kazdej karcie, takze z wartosciami, ktorych czujnik nie powinien podac.
+    #[test]
+    fn every_card_survives_extreme_readings() {
+        let ctx = eframe::egui::Context::default();
+        crate::icons::install(&ctx);
+        let odd = [None, Some(0.0), Some(-1.0), Some(65.0), Some(1e30), Some(f32::NAN), Some(f32::INFINITY), Some(f32::NEG_INFINITY)];
+        for (step, value) in odd.into_iter().enumerate() {
+            let mut data = SensorData { current: [value; Metric::ALL.len()], ..Default::default() };
+            for (i, history) in data.history.iter_mut().enumerate() {
+                history.extend((0..i * step).map(|n| if n % 3 == 0 { f32::NAN } else { value.unwrap_or(n as f32) }));
+            }
+            data.frame_times.extend([0.0, f32::NAN, 1e30, 16.6]);
+            data.fans.fans.push(crate::sensors::fans::FanReading {
+                id: "f".to_owned(),
+                name: "Żółty".to_owned(),
+                kind: crate::sensors::fans::FanKind::Board,
+                rpm: value,
+                duty_pct: value,
+            });
+            let mut output = ctx.run_pass(Default::default(), |ctx| {
+                let painter = ctx.layer_painter(eframe::egui::LayerId::background());
+                for metric in Metric::ALL {
+                    for kind in WidgetKind::for_metric(metric) {
+                        let mut widget = crate::config::suggested_widget(1, metric, kind, [0.0, 0.0]);
+                        for (extra, chart) in widget.available_extra().into_iter().zip([ExtraChart::Line, ExtraChart::Separate, ExtraChart::Value].into_iter().cycle()) {
+                            widget.add_extra(extra, chart);
+                        }
+                        for size in [Vec2::from(kind.min_size()), Vec2::from(widget.size) * 1.5] {
+                            widget.size = size.into();
+                            for zoom in [0.3, 1.0] {
+                                let values = WidgetValues {
+                                    primary: data.value(metric),
+                                    extras: widget.extra.iter().map(|e| (e.metric, data.value(e.metric))).collect(),
+                                    fan_angles: vec![0.0; fan_rows(&data, Some(&widget)).len()],
+                                };
+                                let pc = PaintContext { painter: &painter, data: &data, opacity: 1.0, history_len: 60, zoom };
+                                paint_widget(&pc, Rect::from_min_size(pos2(0.0, 0.0), size * zoom), &widget, &values);
+                            }
+                        }
+                    }
+                }
+            });
+            let shapes = std::mem::take(&mut output.shapes);
+            for primitive in ctx.tessellate(shapes, 1.0) {
+                if let eframe::egui::epaint::Primitive::Mesh(mesh) = primitive.primitive {
+                    assert!(mesh.vertices.iter().all(|v| v.pos.is_finite()), "wartosc {value:?}");
+                }
+            }
+            output.textures_delta.clear();
+        }
     }
 }

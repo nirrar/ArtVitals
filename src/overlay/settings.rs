@@ -27,12 +27,18 @@ use crate::config::{
 };
 use crate::i18n::{LanguageSetting, tr};
 use crate::metrics::{Device, Metric};
+use crate::recording::compare::{self, Entry};
+use crate::recording;
+use crate::update::State;
+use crate::whats_new;
 use crate::widgets;
 
 const SIDEBAR_WIDTH: f32 = 380.0;
 /// Szerokosc wyskakujacego okna: ~40% okna programu, nie mniej niz `SHEET_MIN_WIDTH`.
 const SHEET_WIDTH_RATIO: f32 = 0.4;
 const SHEET_MIN_WIDTH: f32 = 460.0;
+/// Po jakim czasie od otwarcia okna pokazac liste zmian po aktualizacji.
+const WHATS_NEW_DELAY: Duration = Duration::from_millis(700);
 pub(super) const TOAST_DURATION: Duration = Duration::from_secs(5);
 /// Tytul okna konfiguracji - po nim `win32::capture_window` odnajduje okno do zrzutu.
 /// Zalezy od jezyka; egui zmienia tytul okna po zmianie jezyka.
@@ -61,6 +67,10 @@ pub(super) enum Sheet {
     AddWidget,
     General,
     Sensors,
+    /// Wybor dwoch nagran do porownania.
+    Compare,
+    /// Lista zmian; `true` = sama po aktualizacji (tylko nowe), `false` = otwarta z panelu.
+    WhatsNew(bool),
 }
 
 pub struct SettingsState {
@@ -91,6 +101,10 @@ pub struct SettingsState {
     sheet_generation: u64,
     /// Cala konfiguracja z chwili otwarcia ustawien ogolnych - "Anuluj" ja przywraca.
     general_snapshot: Option<Config>,
+    /// Od kiedy widac okno (liczone tylko do pokazania listy zmian).
+    shown_since: Option<Instant>,
+    /// Nagrania z dysku i wybrana para (przed, po) w oknie porownania.
+    compare: (Vec<Entry>, Option<(usize, usize)>),
     /// Wczytane tlo podgladu: (nazwa pliku z konfiguracji, pusta = tapeta; tekstura albo brak obrazu).
     pub(super) background: Option<(String, Option<egui::TextureHandle>)>,
     /// Jednorazowe przewiniecie okna edycji karty do sekcji paska kompaktowego (zrzuty do README).
@@ -123,6 +137,8 @@ impl Default for SettingsState {
             toast: None,
             sheet_generation: 0,
             general_snapshot: None,
+            shown_since: None,
+            compare: Default::default(),
             background: None,
             scroll_to_strip_section: false,
             autostart: None,
@@ -138,6 +154,7 @@ impl SettingsState {
 
     pub fn reset_interaction(&mut self) {
         self.guides.clear();
+        self.shown_since = None;
         self.layout_pick = None;
         self.recording_hotkey = None;
         self.sheet = None;
@@ -168,6 +185,11 @@ impl SettingsState {
         if sheet == Sheet::General {
             // Zadanie mogl zmienic ktos inny (Harmonogram zadan) - odczyt przy kazdym otwarciu.
             self.autostart = None;
+        }
+        if sheet == Sheet::Compare {
+            let entries = compare::entries(&recording::folder());
+            let pair = compare::default_pair(&entries);
+            self.compare = (entries, pair);
         }
         self.sheet = Some(sheet);
         self.sheet_generation += 1;
@@ -208,6 +230,14 @@ impl OverlayApp {
         }
         if !self.config.guide_seen && self.settings.guide.is_none() {
             self.start_guide();
+        }
+        if self.settings.canvas_active() && self.just_updated() {
+            // Rozmyte tlo to zrzut okna, wiec najpierw musi sie ono narysowac.
+            if self.settings.shown_since.get_or_insert_with(Instant::now).elapsed() >= WHATS_NEW_DELAY {
+                self.settings.open_sheet(Sheet::WhatsNew(true));
+            } else {
+                ctx.request_repaint_after(WHATS_NEW_DELAY);
+            }
         }
         if self.settings.canvas_active() {
             self.handle_canvas_keyboard(&ctx);
@@ -379,6 +409,8 @@ impl OverlayApp {
                     Sheet::AddWidget => tr("Nowa karta", "New card").to_owned(),
                     Sheet::General => tr("Ogólne", "General").to_owned(),
                     Sheet::Sensors => tr("Czujniki", "Sensors").to_owned(),
+                    Sheet::Compare => tr("Porównanie nagrań", "Compare recordings").to_owned(),
+                    Sheet::WhatsNew(_) => tr("Co nowego", "What's new").to_owned(),
                 };
                 // Nowa karta: "Anuluj" / "Dodaj"; ustawienia ogolne: "Anuluj" / "Gotowe" (zmiany widac na zywo, "Anuluj" przywraca stan z otwarcia);
                 // czujniki sa tylko do odczytu, wiec maja samo "Gotowe".
@@ -386,6 +418,9 @@ impl OverlayApp {
                     Sheet::AddWidget => (Some(tr("Anuluj", "Cancel")), tr("Dodaj", "Add")),
                     Sheet::General => (Some(tr("Anuluj", "Cancel")), tr("Gotowe", "Done")),
                     Sheet::Sensors => (None, tr("Gotowe", "Done")),
+                    Sheet::Compare if self.settings.compare.1.is_some() => (Some(tr("Anuluj", "Cancel")), tr("Porównaj", "Compare")),
+                    Sheet::Compare => (None, tr("Gotowe", "Done")),
+                    Sheet::WhatsNew(_) => (None, tr("Gotowe", "Done")),
                 };
                 let pressed = ui_kit::sheet_header(ui, pal, &title, cancel, confirm);
                 // min_scrolled_height gwarantuje minimum, gdy tresc jest dluzsza niz miejsce w oknie;
@@ -403,6 +438,8 @@ impl OverlayApp {
                         Sheet::AddWidget => self.add_widget_sheet(ui, pal),
                         Sheet::General => self.general_sheet(ui, pal),
                         Sheet::Sensors => self.sensors_sheet(ui, pal),
+                        Sheet::Compare => self.compare_sheet(ui, pal),
+                        Sheet::WhatsNew(update) => self.whats_new_sheet(ui, pal, update),
                     }
                 });
                 pressed
@@ -410,11 +447,16 @@ impl OverlayApp {
         // Esc albo klik obok okna: edycja zostaje (bez utraty zmian), nowa karta nie jest dodawana.
         let pressed = modal.inner;
         let dismissed = pressed.is_none() && modal.should_close();
+        if sheet == Sheet::WhatsNew(true) && (pressed.is_some() || dismissed) {
+            self.config.last_version = crate::VERSION.to_owned();
+            self.mark_dirty();
+        }
         match (sheet, pressed) {
             (Sheet::AddWidget, Some(SheetButton::Confirm)) => {
                 actions.push(WidgetAction::Add(self.settings.add_metric, self.settings.add_kind));
                 self.settings.close_sheet();
             }
+            (Sheet::Compare, Some(SheetButton::Confirm)) => self.open_comparison(),
             (Sheet::General, Some(SheetButton::Cancel)) => {
                 if let Some(snapshot) = self.settings.general_snapshot.take()
                     && snapshot != self.config
@@ -513,7 +555,7 @@ impl OverlayApp {
                             let (dot, _) = ui.allocate_exact_size(Vec2::splat(12.0), Sense::hover());
                             ui.painter().circle_filled(dot.center(), 5.0, widgets::metric_color(extra.metric));
                         });
-                        if is_graph {
+                        if is_graph && !extra.metric.is_state() {
                             ui_kit::row(ui, pal, "", |ui| {
                                 egui::ComboBox::from_id_salt(("extra_chart", i)).selected_text(extra.chart.label()).show_ui(ui, |ui| {
                                     for chart in ExtraChart::ALL {
@@ -539,7 +581,7 @@ impl OverlayApp {
                         padded(ui, |ui| {
                             ui.menu_button(RichText::new(tr("+  Dodaj metrykę", "+  Add metric")).color(pal.accent), |ui| {
                                 for metric in available {
-                                    if is_graph {
+                                    if is_graph && !metric.is_state() {
                                         // Na wykresie od razu pytamy, jak pokazac metryke.
                                         ui.menu_button(metric.label(), |ui| {
                                             for chart in ExtraChart::ALL {
@@ -665,7 +707,7 @@ impl OverlayApp {
                                 .add(
                                     egui::TextEdit::singleline(&mut w.title)
                                         .hint_text(w.metric.short_label())
-                                        .char_limit(64)
+                                        .char_limit(config::MAX_TITLE_CHARS)
                                         .desired_width(180.0),
                                 )
                                 .changed();
@@ -958,6 +1000,33 @@ impl OverlayApp {
 
         self.hotkey_group(ui, pal, HotkeySlot::Overlay);
         self.hotkey_group(ui, pal, HotkeySlot::Settings);
+        self.hotkey_group(ui, pal, HotkeySlot::Layout);
+        ui_kit::group(
+            ui,
+            pal,
+            Some(tr("Co przełączać", "What to switch")),
+            Some(tr(
+                "Skrót zaczyna od układu gry (poza grą od twojego), potem włącza zaznaczone układy i wraca na początek. Wykrywanie działa też bez skrótu.",
+                "The shortcut starts with the game's layout (or yours outside games), then turns on the checked setups and starts over. Detection works without the shortcut too.",
+            )),
+            |ui| {
+                changed |= ui_kit::row(ui, pal, tr("Wykrywaj grę i włączaj jej układ", "Detect the game and use its layout"), |ui| {
+                    ui_kit::toggle(ui, pal, &mut self.config.game_layouts)
+                })
+                .changed();
+                for preset in LayoutPreset::all() {
+                    ui_kit::divider(ui, pal);
+                    let mut on = self.config.layout_cycle.iter().any(|key| key == preset.key());
+                    if ui_kit::row(ui, pal, preset.label(), |ui| ui_kit::toggle(ui, pal, &mut on)).changed() {
+                        self.config.layout_cycle.retain(|key| key != preset.key());
+                        if on {
+                            self.config.layout_cycle.push(preset.key().to_owned());
+                        }
+                        changed = true;
+                    }
+                }
+            },
+        );
         self.hotkey_group(ui, pal, HotkeySlot::Recording);
 
         ui_kit::group(
@@ -1088,6 +1157,35 @@ impl OverlayApp {
 
         self.autostart_group(ui, pal);
 
+        let footer = tr(
+            "Raz na dobę program pyta GitHuba o numer najnowszej wersji i pokazuje link na górze panelu. Niczego sam nie pobiera ani nie instaluje i nie wysyła danych o komputerze.",
+            "Once a day the program asks GitHub for the latest version number and shows a link at the top of the panel. It never downloads or installs anything by itself and sends no data about your computer.",
+        );
+        ui_kit::group(ui, pal, Some(tr("Nowe wersje", "New versions")), Some(footer), |ui| {
+            changed |= ui_kit::row(ui, pal, tr("Sprawdzaj nowe wersje", "Check for new versions"), |ui| {
+                ui_kit::toggle(ui, pal, &mut self.config.check_updates)
+            })
+            .changed();
+            ui_kit::divider(ui, pal);
+            let text = match self.updates.state() {
+                State::Unknown => tr("Sprawdź teraz", "Check now").to_owned(),
+                State::Checking => tr("Sprawdzam…", "Checking…").to_owned(),
+                State::UpToDate => tr("Masz najnowszą wersję", "You have the latest version").to_owned(),
+                State::Newer(version) => format!("{} {version}", tr("Jest nowa wersja", "New version")),
+                State::Failed => tr("Nie udało się połączyć - spróbuj ponownie", "Couldn't connect - try again").to_owned(),
+            };
+            if ui_kit::action_row(ui, pal, &text, pal.accent).clicked() {
+                match self.updates.state() {
+                    State::Newer(version) => {
+                        if let Err(err) = recording::open(version.url().as_ref()) {
+                            self.status = Some((err.to_string(), true));
+                        }
+                    }
+                    _ => self.check_for_updates(&ctx),
+                }
+            }
+        });
+
         let mut theme = self.config.panel_theme;
         ui_kit::group(ui, pal, Some(tr("Okno konfiguracji", "Settings window")), None, |ui| {
             changed |= ui_kit::row(ui, pal, tr("Otwieraj przy starcie", "Open on startup"), |ui| {
@@ -1204,8 +1302,12 @@ impl OverlayApp {
                 tr("Nagrywanie sesji", "Session recording"),
                 tr("Zaczyna i kończy nagrywanie, działa w grze. Musi zawierać Ctrl, Alt lub Shift.", "Starts and stops recording, works in game. Must include Ctrl, Alt or Shift."),
             ),
+            HotkeySlot::Layout => (
+                tr("Przełączanie układów w grze", "Switch layouts in game"),
+                tr("Każde naciśnięcie włącza następny układ i na chwilę pokazuje jego nazwę. Musi zawierać Ctrl, Alt lub Shift.", "Each press turns on the next layout and briefly shows its name. Must include Ctrl, Alt or Shift."),
+            ),
         };
-        let current = self.hotkey_text(slot).to_owned();
+        let current = slot.text(&self.config).to_owned();
         let index = slot.index();
         let draft = &mut self.settings.hotkey_drafts[index];
         if draft.is_none() {
@@ -1215,6 +1317,13 @@ impl OverlayApp {
 
         ui_kit::group(ui, pal, Some(title), Some(footer), |ui| {
             ui_kit::row(ui, pal, tr("Aktualny skrót", "Current shortcut"), |ui| {
+                if current.is_empty() {
+                    ui.label(RichText::new(tr("Nie ustawiono", "Not set")).color(pal.secondary));
+                    return;
+                }
+                if slot == HotkeySlot::Layout && ui.small_button(tr("Wyłącz", "Turn off")).clicked() {
+                    apply = Some(String::new());
+                }
                 keycaps(ui, pal, &hotkey_parts(&current));
             });
             ui_kit::divider(ui, pal);
@@ -1274,27 +1383,96 @@ impl OverlayApp {
         }
     }
 
-    fn hotkey_text(&self, slot: HotkeySlot) -> &str {
-        match slot {
-            HotkeySlot::Overlay => &self.config.overlay_hotkey,
-            HotkeySlot::Settings => &self.config.settings_hotkey,
-            HotkeySlot::Recording => &self.config.record_hotkey,
-        }
-    }
-
     fn apply_hotkey(&mut self, slot: HotkeySlot, text: String) {
         match self.hotkeys.set(slot, &text) {
             Ok(()) => {
-                self.status = Some((format!("{} {}", tr("Nowy skrót:", "New shortcut:"), hotkey_parts(&text).join(" + ")), false));
+                let message = if text.is_empty() {
+                    tr("Skrót wyłączony", "Shortcut turned off").to_owned()
+                } else {
+                    format!("{} {}", tr("Nowy skrót:", "New shortcut:"), hotkey_parts(&text).join(" + "))
+                };
+                self.status = Some((message, false));
                 self.settings.hotkey_drafts[slot.index()] = Some(split_hotkey(&text));
-                match slot {
-                    HotkeySlot::Overlay => self.config.overlay_hotkey = text,
-                    HotkeySlot::Settings => self.config.settings_hotkey = text,
-                    HotkeySlot::Recording => self.config.record_hotkey = text,
-                }
+                *slot.text_mut(&mut self.config) = text;
                 self.mark_dirty();
             }
             Err(err) => self.status = Some((err, true)),
+        }
+    }
+
+    fn whats_new_sheet(&mut self, ui: &mut egui::Ui, pal: &Palette, update: bool) {
+        let releases = if update { whats_new::since(&self.config.last_version) } else { whats_new::all() };
+        for release in releases {
+            let title = format!("ArtVitals {}", release.version);
+            ui_kit::group(ui, pal, Some(&title), None, |ui| {
+                for (i, change) in release.changes().enumerate() {
+                    if i > 0 {
+                        ui_kit::divider(ui, pal);
+                    }
+                    padded(ui, |ui| {
+                        ui.add(egui::Label::new(RichText::new(change).color(pal.label)).wrap());
+                    });
+                }
+            });
+        }
+    }
+
+    fn compare_sheet(&mut self, ui: &mut egui::Ui, pal: &Palette) {
+        let (entries, pair) = &mut self.settings.compare;
+        let Some((before, after)) = pair else {
+            ui_kit::group(ui, pal, None, None, |ui| {
+                padded(ui, |ui| {
+                    ui.label(RichText::new(tr(
+                        "Potrzebne są dwa nagrania. Nagraj ten sam fragment gry przed zmianą ustawień i po niej.",
+                        "Two recordings are needed. Record the same part of a game before and after changing settings.",
+                    )).color(pal.secondary));
+                });
+            });
+            return;
+        };
+        let footer = tr(
+            "Porównanie otworzy się w przeglądarce i zapisze w folderze nagrań. Wynik ma sens, gdy oba nagrania pokazują ten sam fragment gry i trwają podobnie długo - stały czas ustawisz w Ogólnych, w „Długość nagrania”.",
+            "The comparison opens in the browser and is saved in the recordings folder. The result is meaningful when both recordings show the same part of a game and last about as long - set a fixed time in General, under \"Recording length\".",
+        );
+        ui_kit::group(ui, pal, Some(tr("Które nagrania", "Which recordings")), Some(footer), |ui| {
+            for (salt, title, chosen) in [("before", tr("Przed zmianą", "Before"), before), ("after", tr("Po zmianie", "After"), after)] {
+                if salt == "after" {
+                    ui_kit::divider(ui, pal);
+                }
+                ui_kit::row(ui, pal, title, |ui| {
+                    egui::ComboBox::from_id_salt(("compare", salt))
+                        .width(330.0)
+                        .height(360.0)
+                        .truncate()
+                        .selected_text(entries[*chosen].label())
+                        .show_ui(ui, |ui| {
+                            for (i, entry) in entries.iter().enumerate() {
+                                ui.selectable_value(chosen, i, entry.label());
+                            }
+                        });
+                });
+            }
+        });
+    }
+
+    fn open_comparison(&mut self) {
+        let (entries, pair) = &self.settings.compare;
+        let Some((before, after)) = *pair else {
+            self.settings.close_sheet();
+            return;
+        };
+        if before == after {
+            self.status = Some((tr("Wybierz dwa różne nagrania", "Pick two different recordings").to_owned(), true));
+            return;
+        }
+        let result = compare::save(&entries[before], &entries[after], &recording::folder())
+            .and_then(|path| recording::open(&path).map_err(|err| err.to_string()));
+        match result {
+            Ok(()) => self.settings.close_sheet(),
+            Err(err) => {
+                log::error!("Porownanie nagran: {err}");
+                self.status = Some((format!("{} {err}", tr("Nie udało się porównać nagrań:", "Couldn't compare the recordings:")), true));
+            }
         }
     }
 

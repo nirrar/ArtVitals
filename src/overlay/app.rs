@@ -21,7 +21,7 @@ use super::tray::{Tray, TrayCommand};
 use crate::single_instance::InstanceGuard;
 use super::win32::{LayeredFix, fix_overlay_window, keep_on_top};
 use super::watcher::ConfigWatcher;
-use crate::config::{self, Anchor, Config, PanelTheme, WidgetConfig, WidgetKind, default_accent, default_icon};
+use crate::config::{self, Anchor, Config, LayoutStep, PanelTheme, WidgetConfig, WidgetKind, default_accent, default_icon};
 use crate::i18n::tr;
 use crate::metrics::Metric;
 use crate::recording::{self, Status};
@@ -31,6 +31,8 @@ use crate::widgets::{self, PaintContext, WidgetValues};
 const AUTOSAVE_DELAY: Duration = Duration::from_millis(600);
 /// Jak dlugo widac komunikat o zapisanym nagraniu.
 const NOTICE_DURATION: Duration = Duration::from_secs(8);
+/// Nazwa ukladu po przelaczeniu skrotem - krotko, bo zaslania gre.
+const LAYOUT_NOTICE_DURATION: Duration = Duration::from_millis(2500);
 /// Co ile sprawdzac, czy uruchomiono gre z wlasnym ukladem kart.
 const GAME_CHECK_INTERVAL: Duration = Duration::from_secs(1);
 /// Co ile sprawdzac, czy overlay nie wyladowal pod gra.
@@ -50,6 +52,7 @@ pub(super) enum WidgetAction {
 pub struct OverlayApp {
     pub(super) config: Config,
     pub(super) sensors: SensorHub,
+    pub(super) updates: crate::update::Updates,
     pub(super) hotkeys: Hotkeys,
     tray: Option<Tray>,
     /// Ustawiane, gdy ktos uruchomi program drugi raz - wtedy otwieramy okno konfiguracji.
@@ -64,7 +67,7 @@ pub struct OverlayApp {
     last_saved_text: String,
     /// Komunikat w oknie konfiguracji (tresc, czy blad).
     pub(super) status: Option<(String, bool)>,
-    /// Komunikat o nagraniu na gorze overlaya (tresc, czy blad, od kiedy).
+    /// Komunikat na gorze overlaya (tresc, czy blad, do kiedy).
     notice: Option<(String, bool, Instant)>,
     /// Ostatnio wykryta gra: (PID, plik exe); zostaje do jej zamkniecia, takze po Alt+Tab.
     pub(super) running_game: Option<(u32, String)>,
@@ -86,12 +89,8 @@ impl OverlayApp {
         let sensors = SensorHub::start(ctx.clone(), config.sensor_timing());
         let mut hotkeys = Hotkeys::new(ctx);
         let mut status = None;
-        for (slot, text) in [
-            (HotkeySlot::Overlay, &config.overlay_hotkey),
-            (HotkeySlot::Settings, &config.settings_hotkey),
-            (HotkeySlot::Recording, &config.record_hotkey),
-        ] {
-            if let Err(err) = hotkeys.set(slot, text) {
+        for slot in HotkeySlot::ALL {
+            if let Err(err) = hotkeys.set(slot, slot.text(&config)) {
                 log::error!("{err}");
                 status = Some((err, true));
             }
@@ -103,12 +102,19 @@ impl OverlayApp {
         }
         apply_style(ctx, config.panel_theme);
         let last_saved_text = config.to_toml().unwrap_or_default();
+        // Okno moze byc wylaczone przy starcie - wtedy o zmianach mowi krotki komunikat nad pulpitem.
+        let notice = (!config.show_settings_on_start && has_unseen_changes(&config)).then(|| {
+            let keys = super::hotkey::hotkey_parts(&config.settings_hotkey).join("+");
+            let text = format!("ArtVitals {} · {} {keys}", crate::VERSION, tr("co nowego:", "what's new:"));
+            (text, false, Instant::now() + NOTICE_DURATION)
+        });
         Self {
             watcher: ConfigWatcher::start(ctx),
             settings_open: config.show_settings_on_start,
             settings: Default::default(),
             config,
             sensors,
+            updates: Default::default(),
             hotkeys,
             tray,
             show_requested,
@@ -117,7 +123,7 @@ impl OverlayApp {
             dirty_since: None,
             last_saved_text,
             status,
-            notice: None,
+            notice,
             running_game: None,
             last_game_check: Instant::now(),
             window_fitted: false,
@@ -125,6 +131,11 @@ impl OverlayApp {
             #[cfg(debug_assertions)]
             doc_shots: super::doc_shots::DocShots::from_env(),
         }
+    }
+
+    /// Czy trzeba pokazac liste zmian po aktualizacji.
+    pub(super) fn just_updated(&self) -> bool {
+        has_unseen_changes(&self.config)
     }
 
     pub(super) fn mark_dirty(&mut self) {
@@ -178,16 +189,8 @@ impl OverlayApp {
     }
 
     pub(super) fn apply_config(&mut self, ctx: &egui::Context, new_config: Config) {
-        for (slot, new, old) in [
-            (HotkeySlot::Overlay, &new_config.overlay_hotkey, &self.config.overlay_hotkey),
-            (HotkeySlot::Settings, &new_config.settings_hotkey, &self.config.settings_hotkey),
-            (HotkeySlot::Recording, &new_config.record_hotkey, &self.config.record_hotkey),
-        ] {
-            if new != old
-                && let Err(err) = self.hotkeys.set(slot, new)
-            {
-                self.status = Some((err, true));
-            }
+        if let Err(err) = self.hotkeys.replace(&self.config, &new_config) {
+            self.status = Some((err, true));
         }
         if new_config.panel_theme != self.config.panel_theme {
             apply_style(ctx, new_config.panel_theme);
@@ -261,12 +264,35 @@ impl OverlayApp {
         if self.settings.is_dragging() {
             return;
         }
-        let detected = || {
-            let (_, exe) = self.running_game.as_ref().filter(|_| self.config.game_layouts)?;
-            self.config.game_for_exe(exe).filter(|game| !self.config.disabled_games.contains(game))
-        };
-        let wanted = self.settings.layout_pick.clone().unwrap_or_else(|| self.config.wanted_layout(detected()));
+        let wanted = self.settings.layout_pick.clone().unwrap_or_else(|| self.config.wanted_layout(self.game_layout()));
         self.show_layout(ctx, wanted.as_deref());
+    }
+
+    /// Uklad, ktory automatyczne wykrywanie wlacza dla dzialajacej gry.
+    fn game_layout(&self) -> Option<String> {
+        let (_, exe) = self.running_game.as_ref().filter(|_| self.config.game_layouts)?;
+        self.config.game_for_exe(exe).filter(|game| !self.config.disabled_games.contains(game))
+    }
+
+    /// Skrot w grze: nastepny uklad kart. Pokazuje na chwile jego nazwe.
+    fn next_layout(&mut self, ctx: &egui::Context) {
+        if self.settings.is_dragging() {
+            return;
+        }
+        let game = self.game_layout();
+        let own_forced = self.settings.layout_pick == Some(None);
+        match self.config.next_layout(game.is_some(), own_forced) {
+            LayoutStep::Setup(setup) => self.choose_setup(ctx, Some(setup)),
+            LayoutStep::Own => self.choose_setup(ctx, None),
+            LayoutStep::Auto => {
+                self.config.setup.clear();
+                self.settings.layout_pick = None;
+                self.show_layout(ctx, game.as_deref());
+                self.mark_dirty();
+            }
+        }
+        let name = self.config.active_game().map_or_else(|| tr("Mój układ", "My layout"), config::game_name).to_owned();
+        self.notice = Some((name, false, Instant::now() + LAYOUT_NOTICE_DURATION));
     }
 
     pub(super) fn close_settings(&mut self) {
@@ -357,7 +383,7 @@ impl OverlayApp {
             None => Err(tr("Nie ma jeszcze żadnego raportu", "There are no reports yet").to_owned()),
         };
         if let Err(err) = result {
-            self.notice = Some((err.clone(), true, Instant::now()));
+            self.notice = Some((err.clone(), true, Instant::now() + NOTICE_DURATION));
             self.status = Some((err, true));
         }
     }
@@ -375,8 +401,13 @@ impl OverlayApp {
             }
             Err(err) => (format!("{} {err}", tr("Nie udało się zapisać nagrania:", "Couldn't save the recording:")), true),
         };
-        self.notice = Some((text.clone(), is_error, Instant::now()));
+        self.notice = Some((text.clone(), is_error, Instant::now() + NOTICE_DURATION));
         self.status = Some((text, is_error));
+    }
+
+    pub(super) fn check_for_updates(&mut self, ctx: &egui::Context) {
+        let ctx = ctx.clone();
+        self.updates.check(move || ctx.request_repaint());
     }
 
     fn recording_badge_shown(&self) -> bool {
@@ -386,14 +417,14 @@ impl OverlayApp {
     /// Znacznik nagrywania na gorze ekranu. Widoczny takze przy ukrytym overlayu - inaczej nie byloby
     /// wiadomo, czy skrot zadzialal.
     fn paint_recording_badge(&mut self, ctx: &egui::Context, painter: &egui::Painter) {
-        if self.notice.as_ref().is_some_and(|(_, _, since)| since.elapsed() > NOTICE_DURATION) {
+        if self.notice.as_ref().is_some_and(|(_, _, until)| Instant::now() > *until) {
             self.notice = None;
         }
         let red = Color32::from_rgb(255, 69, 58);
         let (text, dot) = match (self.sensors.recorder.status(), &self.notice) {
-            (Status::Recording(seconds), _) => (format!("REC  {}", recording::clock_text(seconds)), red),
             (Status::Saving, _) => (tr("Zapisywanie raportu…", "Saving report…").to_owned(), Color32::from_rgb(255, 196, 64)),
-            (Status::Idle, Some((text, is_error, _))) => (text.clone(), if *is_error { red } else { Color32::from_rgb(120, 226, 84) }),
+            (_, Some((text, is_error, _))) => (text.clone(), if *is_error { red } else { Color32::from_rgb(120, 226, 84) }),
+            (Status::Recording(seconds), None) => (format!("REC  {}", recording::clock_text(seconds)), red),
             (Status::Idle, None) => return,
         };
         ctx.request_repaint_after(Duration::from_millis(500));
@@ -554,13 +585,14 @@ impl OverlayApp {
             zoom,
         };
         let values = WidgetValues {
-            primary: animated(ctx, self.config.animations, widget.id, 0, data.value(widget.metric)),
+            primary: animated(ctx, self.config.animations && !widget.metric.is_state(), widget.id, 0, data.value(widget.metric)),
             extras: widget
                 .extra
                 .iter()
                 .enumerate()
                 .map(|(i, e)| {
-                    (e.metric, animated(ctx, self.config.animations, widget.id, i as u8 + 1, data.value(e.metric)))
+                    let animate = self.config.animations && !e.metric.is_state();
+                    (e.metric, animated(ctx, animate, widget.id, i as u8 + 1, data.value(e.metric)))
                 })
                 .collect(),
             fan_angles: if widget.kind == WidgetKind::Fans {
@@ -586,6 +618,7 @@ impl eframe::App for OverlayApp {
             match slot {
                 HotkeySlot::Overlay => self.toggle_overlay(),
                 HotkeySlot::Recording => self.toggle_recording(),
+                HotkeySlot::Layout => self.next_layout(ctx),
                 HotkeySlot::Settings => {
                     if self.settings_open {
                         self.close_settings();
@@ -619,6 +652,9 @@ impl eframe::App for OverlayApp {
             tray.sync_language();
         }
         self.poll_recording();
+        if self.config.check_updates && self.updates.due() {
+            self.check_for_updates(ctx);
+        }
         self.reload_if_changed(ctx);
         self.follow_running_game(ctx);
         #[cfg(debug_assertions)]
@@ -744,6 +780,11 @@ fn fan_angles(ctx: &egui::Context, enabled: bool, widget_id: u64, rows: &[widget
 
 /// Zmiana metryki: progi zawsze wracaja do domyslnych (inne jednostki), a kolor i ikona
 /// tylko wtedy, gdy uzytkownik ich wczesniej nie zmienial.
+/// Nowy uzytkownik (przed przewodnikiem) nie ma czego porownywac - wersje zapisuje koniec przewodnika.
+fn has_unseen_changes(config: &Config) -> bool {
+    config.guide_seen && config.last_version != crate::VERSION && !crate::whats_new::since(&config.last_version).is_empty()
+}
+
 pub(super) fn change_metric(widget: &mut WidgetConfig, metric: Metric) {
     let old = widget.metric;
     if widget.accent == default_accent(old) {

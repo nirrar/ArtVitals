@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use super::fans::{FanKind, FanReading, FanSnapshot};
 use super::{SensorData, SensorHub, fps};
-use crate::metrics::Metric;
+use crate::metrics::{GpuLimit, Metric};
 
 pub fn enabled() -> bool {
     std::env::var_os("ARTVITALS_DEMO").is_some()
@@ -38,6 +38,7 @@ fn values_at(t: f32) -> [(Metric, f32); Metric::ALL.len()] {
         (Metric::GpuMemClock, 10501.0),
         (Metric::GpuPower, 248.0 + 22.0 * wave(t, 11.0)),
         (Metric::GpuVoltage, 985.0 + 10.0 * wave(t, 27.0)),
+        (Metric::GpuLimit, if wave(t, 11.0) > 0.0 { GpuLimit::Power } else { GpuLimit::Voltage }.value()),
         (Metric::GpuFan, 54.0 + 3.0 * wave(t, 12.0)),
         (Metric::VramUsage, VRAM_USED_MB / VRAM_TOTAL_MB * 100.0),
         (Metric::Fps, fps),

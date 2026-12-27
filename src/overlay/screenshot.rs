@@ -245,9 +245,12 @@ fn remove_backgrounds(dir: &Path) {
 pub fn store_file(source: &Path, dir: &Path) -> Result<String, String> {
     let extension = source.extension().and_then(|e| e.to_str()).unwrap_or("png").to_ascii_lowercase();
     let name = format!("{BACKGROUND_STEM}.{extension}");
-    std::fs::create_dir_all(dir).map_err(|err| err.to_string())?;
+    let fail = |err: std::io::Error| format!("{} {err}", tr("Nie można zapisać tła:", "Cannot save the background:"));
+    std::fs::create_dir_all(dir).map_err(fail)?;
+    // Odczyt przed usuwaniem - uzytkownik mogl wskazac plik, ktory juz jest tlem.
+    let bytes = std::fs::read(source).map_err(fail)?;
     remove_backgrounds(dir);
-    std::fs::copy(source, dir.join(&name)).map_err(|err| format!("{} {err}", tr("Nie można zapisać tła:", "Cannot save the background:")))?;
+    std::fs::write(dir.join(&name), bytes).map_err(fail)?;
     Ok(name)
 }
 
@@ -315,5 +318,32 @@ mod tests {
         let mut dib = sample_dib();
         dib[14] = 8; // 8 bpp z paleta
         assert!(parse_dib(&dib).is_err());
+    }
+
+    #[test]
+    fn stored_background_can_be_picked_again() {
+        let dir = std::env::temp_dir().join(format!("artvitals-background-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let name = store_image(&parse_dib(&sample_dib()).unwrap(), &dir).unwrap();
+        let stored = dir.join(&name);
+        assert_eq!(store_file(&stored, &dir), Ok(name));
+        assert!(load_image(&stored).is_ok());
+        // Nieudany wybor nie kasuje dotychczasowego tla.
+        assert!(store_file(&dir.join("nie-ma.png"), &dir).is_err());
+        assert!(load_image(&stored).is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn damaged_clipboard_image_is_rejected_without_panic() {
+        let dib = sample_dib();
+        for at in 0..dib.len() {
+            assert!(parse_dib(&dib[..at]).is_err());
+            for value in [0, 0x7F, 0x80, 0xFF] {
+                let mut damaged = dib.clone();
+                damaged[at] = value;
+                let _ = parse_dib(&damaged);
+            }
+        }
     }
 }

@@ -11,12 +11,14 @@
 //! nie znalazly karty dedykowanej. Nie wymaga uprawnien administratora.
 
 use nvml_wrapper::Nvml;
+use nvml_wrapper::bitmasks::device::ThrottleReasons;
 use nvml_wrapper::enum_wrappers::device::{Clock, TemperatureSensor};
 
 use super::gpu_amd::AmdGpu;
 use super::gpu_intel::IntelGpu;
 use super::nvapi::{NvApiGpu, ThermalLayout, thermal_layout};
 use crate::i18n::tr;
+use crate::metrics::GpuLimit;
 
 #[derive(Debug, Default, Clone, Copy)]
 pub struct GpuReading {
@@ -29,6 +31,8 @@ pub struct GpuReading {
     pub power_w: Option<f32>,
     /// Napiecie rdzenia (mV).
     pub voltage_mv: Option<f32>,
+    /// Co ogranicza zegar (NVIDIA, Intel).
+    pub limit: Option<GpuLimit>,
     pub fan_pct: Option<f32>,
     /// Obroty wentylatora (RPM) - NVAPI/ADL/IGCL, jesli dostepne.
     pub fan_rpm: Option<f32>,
@@ -100,11 +104,39 @@ impl NvidiaGpu {
             // NVML podaje moc w miliwatach.
             power_w: device.power_usage().ok().map(|mw| mw as f32 / 1000.0),
             voltage_mv: self.nvapi.as_ref().and_then(|n| n.read_voltage_mv()),
+            // NVML nie zna limitu napiecia, a przy podkrecaniu to najczestszy powod - stad najpierw NVAPI.
+            limit: self
+                .nvapi
+                .as_ref()
+                .and_then(|n| n.read_limit())
+                .or_else(|| device.current_throttle_reasons().ok().map(nvml_limit)),
             fan_pct: device.fan_speed(0).ok().map(|f| f as f32),
             fan_rpm,
             vram_used_mb: memory.as_ref().map(|m| m.used as f32 / MB),
             vram_total_mb: memory.as_ref().map(|m| m.total as f32 / MB),
         }
+    }
+}
+
+/// Sterownik zglasza "bezczynnosc" takze przy 100% obciazenia, gdy karta trzyma najwyzszy zegar i nic go nie
+/// ogranicza (sprawdzone na RTX 4070 Ti, tak samo w nvidia-smi). Zapas ma karta dopiero z wolnym obciazeniem.
+fn limit_at_load(limit: GpuLimit, load_pct: Option<f32>) -> GpuLimit {
+    const FULL_LOAD_PCT: f32 = 95.0;
+    if limit == GpuLimit::Headroom && load_pct.is_some_and(|load| load >= FULL_LOAD_PCT) { GpuLimit::None } else { limit }
+}
+
+fn nvml_limit(reasons: ThrottleReasons) -> GpuLimit {
+    let any = |flags: ThrottleReasons| reasons.intersects(flags);
+    if any(ThrottleReasons::SW_THERMAL_SLOWDOWN | ThrottleReasons::HW_THERMAL_SLOWDOWN) {
+        GpuLimit::Thermal
+    } else if any(ThrottleReasons::SW_POWER_CAP | ThrottleReasons::HW_POWER_BRAKE_SLOWDOWN) {
+        GpuLimit::Power
+    } else if any(ThrottleReasons::GPU_IDLE) {
+        GpuLimit::Headroom
+    } else if reasons.is_empty() {
+        GpuLimit::None
+    } else {
+        GpuLimit::Other
     }
 }
 
@@ -289,7 +321,9 @@ impl GpuSensor {
     }
 
     pub fn read(&self) -> GpuReading {
-        self.backend.read()
+        let mut reading = self.backend.read();
+        reading.limit = reading.limit.map(|limit| limit_at_load(limit, reading.load_pct));
+        reading
     }
 }
 
@@ -305,6 +339,13 @@ mod tests {
         assert_eq!(pick_backend(&[(Vendor::Amd, true), (Vendor::Intel, true)]), Some(0));
         assert_eq!(pick_backend(&[(Vendor::Amd, false), (Vendor::Intel, false)]), Some(0));
         assert_eq!(pick_backend(&[]), None);
+    }
+
+    #[test]
+    fn fully_loaded_card_has_no_headroom() {
+        assert_eq!(limit_at_load(GpuLimit::Headroom, Some(100.0)), GpuLimit::None);
+        assert_eq!(limit_at_load(GpuLimit::Headroom, Some(60.0)), GpuLimit::Headroom);
+        assert_eq!(limit_at_load(GpuLimit::Power, Some(100.0)), GpuLimit::Power);
     }
 
     #[test]

@@ -28,6 +28,8 @@ One portable exe. No installer, no injection, no other monitoring app in the bac
 - 🖥️ **Drag, drop, done.** Place cards on a preview of your own screen. They line up by themselves, and `Ctrl+Z` undoes any change.
 - 🔧 **Made for tuning.** Setups for GPU / CPU overclocking and undervolting and for RAM testing, with tips on what to watch.
 - 📊 **Session reports.** Record a match and get an interactive HTML report with every frame.
+- ⚖️ **Before and after.** Compare two recordings to see what your overclock or undervolt really gave you.
+- 🚦 **What holds the GPU back.** Power, temperature or voltage - shown live (NVIDIA and Intel).
 - 🪶 **Stays out of the way.** Clicks go straight through to the game, and nothing is injected into it.
 
 ## See it
@@ -57,9 +59,12 @@ game - if a card covers something, just move it.</sub>
 | `Ctrl+Shift+H` | show / hide the overlay |
 | `Ctrl+Shift+O` | open the settings window |
 | `Ctrl+Shift+F9` | start / stop recording |
+| *not set* | switch card layouts in game - pick your own in **General** |
 
 All hotkeys can be changed. **General → Startup** starts ArtVitals with Windows, without a UAC prompt each time.
 Interface in English and Polish.
+
+ArtVitals works offline. The only network request is an optional daily check for a new version (off by default).
 
 ## Supported hardware
 

@@ -49,6 +49,8 @@ pub enum Metric {
     GpuPower,
     /// Napiecie rdzenia GPU, mV.
     GpuVoltage,
+    /// Co ogranicza zegar GPU - numer z `GpuLimit`, wyswietlany jako slowo.
+    GpuLimit,
     GpuFan,
     VramUsage,
     Fps,
@@ -71,7 +73,7 @@ pub enum Metric {
 }
 
 impl Metric {
-    pub const ALL: [Metric; 30] = [
+    pub const ALL: [Metric; 31] = [
         Metric::CpuLoad,
         Metric::CpuTemp,
         Metric::CpuClock,
@@ -86,6 +88,7 @@ impl Metric {
         Metric::GpuMemClock,
         Metric::GpuPower,
         Metric::GpuVoltage,
+        Metric::GpuLimit,
         Metric::GpuFan,
         Metric::VramUsage,
         Metric::Fps,
@@ -148,6 +151,7 @@ impl Metric {
             Metric::GpuMemClock => tr("Zegar pamięci GPU", "GPU memory clock"),
             Metric::GpuPower => tr("Pobór mocy GPU", "GPU power"),
             Metric::GpuVoltage => tr("Napięcie GPU", "GPU voltage"),
+            Metric::GpuLimit => tr("Co ogranicza GPU", "GPU limited by"),
             Metric::GpuFan => tr("Wentylator GPU", "GPU fan"),
             Metric::VramUsage => tr("Zajętość VRAM", "VRAM usage"),
             Metric::Fps => "FPS",
@@ -184,6 +188,7 @@ impl Metric {
             Metric::GpuMemClock => "MEM CLK",
             Metric::GpuPower => "GPU PWR",
             Metric::GpuVoltage => "GPU VOLT",
+            Metric::GpuLimit => "GPU LIMIT",
             Metric::GpuFan => "FAN",
             Metric::VramUsage => "VRAM",
             Metric::Fps => "FPS",
@@ -209,7 +214,7 @@ impl Metric {
             Metric::CpuClock | Metric::GpuClock | Metric::GpuMemClock => " MHz",
             Metric::CpuPower | Metric::GpuPower => " W",
             Metric::CpuVoltage | Metric::GpuVoltage => " mV",
-            Metric::Fps | Metric::FpsAvg | Metric::FpsLow1 | Metric::FpsLow01 | Metric::WheaErrors | Metric::Status => "",
+            Metric::Fps | Metric::FpsAvg | Metric::FpsLow1 | Metric::FpsLow01 | Metric::WheaErrors | Metric::GpuLimit | Metric::Status => "",
             Metric::FrameTime => " ms",
             Metric::RamUsed => " GB",
             Metric::FanSpeed => " RPM",
@@ -235,6 +240,7 @@ impl Metric {
             Metric::CpuVoltage => (500.0, 1600.0),
             Metric::GpuVoltage => (500.0, 1200.0),
             Metric::WheaErrors | Metric::Status => (0.0, 10.0),
+            Metric::GpuLimit => (0.0, 5.0),
             Metric::Fps | Metric::FpsAvg | Metric::FpsLow1 | Metric::FpsLow01 => (0.0, 240.0),
             Metric::FrameTime => (0.0, 50.0),
             // Skala stala (typowy PC do gier); wykres i tak pokazuje zmiany, procent jest w RamUsage.
@@ -257,6 +263,7 @@ impl Metric {
                 | Metric::GpuMemClock
                 | Metric::CpuVoltage
                 | Metric::GpuVoltage
+                | Metric::GpuLimit
                 | Metric::RamUsed
                 | Metric::FanSpeed
                 | Metric::Status
@@ -304,6 +311,7 @@ impl Metric {
             | Metric::GpuMemClock
             | Metric::CpuVoltage
             | Metric::GpuVoltage
+            | Metric::GpuLimit
             | Metric::RamUsed
             | Metric::FanSpeed
             | Metric::DiskRead
@@ -315,6 +323,11 @@ impl Metric {
                 (max * 2.0, max * 2.0)
             }
         }
+    }
+
+    /// Czy wartosc jest slowem (numer stanu) - bez wykresu, sredniej i animacji miedzy wartosciami.
+    pub fn is_state(self) -> bool {
+        self == Metric::GpuLimit
     }
 
     /// Czy metryka jest zegarem (MHz) - zegary od 1 GHz wyswietlane sa w GHz.
@@ -331,6 +344,9 @@ impl Metric {
     /// (2 miejsca po przecinku, od 10 GHz - 1), ponizej 1 GHz w MHz.
     /// Transfer od 1000 w GB/s / Gb/s, ponizej 10 z jednym miejscem po przecinku.
     pub fn display(self, value: f32) -> (String, &'static str) {
+        if self == Metric::GpuLimit {
+            return (GpuLimit::from_value(value).label().to_owned(), "");
+        }
         if self.is_clock() && value >= 1000.0 {
             let ghz = value / 1000.0;
             let decimals = if ghz >= 10.0 { 1 } else { 2 };
@@ -356,6 +372,54 @@ impl Metric {
     pub fn normalize(self, value: f32) -> f32 {
         let (min, max) = self.range();
         ((value - min) / (max - min)).clamp(0.0, 1.0)
+    }
+}
+
+/// Co ogranicza zegar karty graficznej.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GpuLimit {
+    None = 0,
+    /// Karta ma zapas: ogranicza procesor, limit FPS albo nic jej nie obciaza.
+    Headroom = 1,
+    Voltage = 2,
+    Power = 3,
+    Thermal = 4,
+    Other = 5,
+}
+
+impl GpuLimit {
+    pub const ALL: [GpuLimit; 6] =
+        [GpuLimit::None, GpuLimit::Headroom, GpuLimit::Voltage, GpuLimit::Power, GpuLimit::Thermal, GpuLimit::Other];
+
+    pub fn value(self) -> f32 {
+        self as u8 as f32
+    }
+
+    /// Nazwa w plikach CSV (niezalezna od jezyka).
+    pub fn key(self) -> &'static str {
+        match self {
+            GpuLimit::None => "none",
+            GpuLimit::Headroom => "headroom",
+            GpuLimit::Voltage => "voltage",
+            GpuLimit::Power => "power",
+            GpuLimit::Thermal => "thermal",
+            GpuLimit::Other => "other",
+        }
+    }
+
+    pub fn from_value(value: f32) -> Self {
+        Self::ALL.into_iter().find(|l| l.value() == value.round()).unwrap_or(GpuLimit::Other)
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            GpuLimit::None => tr("Brak", "None"),
+            GpuLimit::Headroom => tr("Zapas", "Headroom"),
+            GpuLimit::Voltage => tr("Napięcie", "Voltage"),
+            GpuLimit::Power => tr("Moc", "Power"),
+            GpuLimit::Thermal => tr("Temp.", "Temp."),
+            GpuLimit::Other => tr("Inny", "Other"),
+        }
     }
 }
 
@@ -405,5 +469,14 @@ mod tests {
         let (warn, _) = Metric::GpuClock.default_thresholds();
         assert!(warn > Metric::GpuClock.range().1);
         assert!(!Metric::GpuClock.has_thresholds() && Metric::GpuHotspot.has_thresholds());
+    }
+
+    #[test]
+    fn gpu_limit_is_shown_as_a_word() {
+        for limit in GpuLimit::ALL {
+            assert_eq!(GpuLimit::from_value(limit.value()), limit);
+        }
+        assert_eq!(Metric::GpuLimit.display_text(GpuLimit::Power.value()), "Moc");
+        assert!(!Metric::GpuLimit.has_thresholds() && Metric::GpuLimit.device() == Device::Gpu);
     }
 }

@@ -21,6 +21,8 @@ mod overlay;
 mod recording;
 mod sensors;
 mod single_instance;
+mod update;
+mod whats_new;
 mod widgets;
 
 use eframe::egui;

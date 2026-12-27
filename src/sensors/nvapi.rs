@@ -8,6 +8,8 @@
 //! - `NvAPI_GPU_ClientFanCoolersGetStatus` (0x35AED5E8) - obroty wentylatorow (RTX 20 i nowsze),
 //!   z rezerwa `NvAPI_GPU_GetTachReading` (0x5F608315) dla starszych kart,
 //! - `NvAPI_GPU_ClientVoltRailsGetStatus` (0x465F9BCF) - napiecie rdzenia,
+//! - `NvAPI_GPU_PerfPoliciesGetStatus` (0x3D358A0C) - co ogranicza zegar; tej funkcji LHM nie uzywa, uklad struktury
+//!   i znaczenie bitow sa z NvAPIWrapper (PrivatePerformanceStatusV1.cs, PerformanceLimit.cs),
 //! - `NvAPI_GPU_GetBusId` (0x1BE0B8E5) - dopasowanie uchwytu NVAPI do karty wybranej w NVML.
 //!
 //! Zaleznosci: crate `windows` (LoadLibraryW/GetProcAddress), `nvml-wrapper` (tylko typ architektury).
@@ -21,6 +23,7 @@ use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 use windows::core::{PCSTR, w};
 
 use crate::i18n::tr;
+use crate::metrics::GpuLimit;
 
 const ID_INITIALIZE: u32 = 0x0150_E828;
 const ID_ENUM_PHYSICAL_GPUS: u32 = 0xE5AC_921F;
@@ -29,6 +32,7 @@ const ID_GET_BUS_ID: u32 = 0x1BE0_B8E5;
 const ID_FAN_COOLERS_GET_STATUS: u32 = 0x35AE_D5E8;
 const ID_GET_TACH_READING: u32 = 0x5F60_8315;
 const ID_VOLT_RAILS_GET_STATUS: u32 = 0x465F_9BCF;
+const ID_PERF_POLICIES_GET_STATUS: u32 = 0x3D35_8A0C;
 const MAX_PHYSICAL_GPUS: usize = 64;
 const MAX_FAN_COOLERS_STATUS_ITEMS: usize = 32;
 const NVAPI_OK: i32 = 0;
@@ -72,6 +76,17 @@ struct NvVoltRailsStatus {
     reserved_end: [u32; 7],
 }
 
+#[repr(C)]
+struct NvPerfPoliciesStatus {
+    version: u32,
+    unknown1: u32,
+    timer_ns: u64,
+    limits: u32,
+    unknown2: [u32; 3],
+    timers_ns: [u64; 3],
+    unknown5: [u32; 326],
+}
+
 type QueryInterfaceFn = unsafe extern "C" fn(u32) -> *mut c_void;
 type InitializeFn = unsafe extern "C" fn() -> i32;
 type EnumPhysicalGpusFn = unsafe extern "C" fn(*mut *mut c_void, *mut i32) -> i32;
@@ -79,6 +94,7 @@ type GetThermalSensorsFn = unsafe extern "C" fn(*mut c_void, *mut NvThermalSenso
 type GetBusIdFn = unsafe extern "C" fn(*mut c_void, *mut u32) -> i32;
 type FanCoolersGetStatusFn = unsafe extern "C" fn(*mut c_void, *mut NvFanCoolersStatus) -> i32;
 type VoltRailsGetStatusFn = unsafe extern "C" fn(*mut c_void, *mut NvVoltRailsStatus) -> i32;
+type PerfPoliciesGetStatusFn = unsafe extern "C" fn(*mut c_void, *mut NvPerfPoliciesStatus) -> i32;
 type GetTachReadingFn = unsafe extern "C" fn(*mut c_void, *mut i32) -> i32;
 
 /// MAKE_NVAPI_VERSION: rozmiar struktury | (wersja << 16).
@@ -133,12 +149,25 @@ pub fn thermal_layout(name: &str, arch: Option<DeviceArchitecture>) -> ThermalLa
     }
 }
 
+/// Bity z `PerformanceLimit`; przy kilku naraz wygrywa ten, na ktory trzeba zareagowac najpierw.
+fn limit_from_bits(bits: u32) -> GpuLimit {
+    match bits {
+        0 => GpuLimit::None,
+        b if b & 0b10 != 0 => GpuLimit::Thermal,
+        b if b & 0b1 != 0 => GpuLimit::Power,
+        b if b & 0b100 != 0 => GpuLimit::Voltage,
+        b if b & 0b1_0000 != 0 => GpuLimit::Headroom,
+        _ => GpuLimit::Other,
+    }
+}
+
 pub struct NvApiGpu {
     _library: HMODULE,
     get_thermal_sensors: Option<GetThermalSensorsFn>,
     fan_coolers_get_status: Option<FanCoolersGetStatusFn>,
     get_tach_reading: Option<GetTachReadingFn>,
     volt_rails_get_status: Option<VoltRailsGetStatusFn>,
+    perf_policies_get_status: Option<PerfPoliciesGetStatusFn>,
     gpu: *mut c_void,
     /// 0 = karta nie udostepnia sensorow termicznych NVAPI.
     mask: u32,
@@ -178,6 +207,9 @@ impl NvApiGpu {
             let volt_rails_get_status = resolve(ID_VOLT_RAILS_GET_STATUS)
                 .map(|p| std::mem::transmute::<*mut c_void, VoltRailsGetStatusFn>(p));
 
+            let perf_policies_get_status = resolve(ID_PERF_POLICIES_GET_STATUS)
+                .map(|p| std::mem::transmute::<*mut c_void, PerfPoliciesGetStatusFn>(p));
+
             if initialize() != NVAPI_OK {
                 return Err(format!("NvAPI_Initialize {}", tr("nieudane", "failed")));
             }
@@ -207,6 +239,7 @@ impl NvApiGpu {
                 fan_coolers_get_status,
                 get_tach_reading,
                 volt_rails_get_status,
+                perf_policies_get_status,
                 gpu,
                 mask: 0,
                 layout,
@@ -252,6 +285,14 @@ impl NvApiGpu {
             (raw > 0).then(|| raw as f32 / 256.0)
         };
         (self.layout.hotspot_index().and_then(value), value(self.layout.memory_index()))
+    }
+
+    /// Co teraz ogranicza zegar; `None`, gdy sterownik tego nie podaje.
+    pub fn read_limit(&self) -> Option<GpuLimit> {
+        let get_status = self.perf_policies_get_status?;
+        let mut status: NvPerfPoliciesStatus = unsafe { std::mem::zeroed() };
+        status.version = nvapi_version::<NvPerfPoliciesStatus>(1);
+        (unsafe { get_status(self.gpu, &mut status) } == NVAPI_OK).then(|| limit_from_bits(status.limits))
     }
 
     /// Napiecie rdzenia (mV); 0 = karta go nie podaje.
@@ -329,5 +370,15 @@ mod tests {
         assert_eq!(thermal_layout("NVIDIA RTX A4000", Some(DeviceArchitecture::Ampere)), ThermalLayout::Default);
         assert_eq!(thermal_layout("NVIDIA GeForce RTX 3090", Some(DeviceArchitecture::Ampere)), ThermalLayout::Default);
         assert_eq!(thermal_layout("Unknown", Some(DeviceArchitecture::Blackwell)), ThermalLayout::Blackwell);
+    }
+
+    #[test]
+    fn perf_policies_layout_and_priority() {
+        assert_eq!(size_of::<NvPerfPoliciesStatus>(), 0x550);
+        assert_eq!(std::mem::offset_of!(NvPerfPoliciesStatus, limits), 16);
+        assert_eq!(limit_from_bits(0), GpuLimit::None);
+        assert_eq!(limit_from_bits(0b101), GpuLimit::Power);
+        assert_eq!(limit_from_bits(0b111), GpuLimit::Thermal);
+        assert_eq!(limit_from_bits(0b1_0000), GpuLimit::Headroom);
     }
 }

@@ -30,7 +30,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use crate::metrics::Metric;
+use crate::metrics::{GpuLimit, Metric};
 use crate::recording::{FrameSource, Recorder};
 
 #[derive(Default)]
@@ -262,6 +262,7 @@ impl SensorHub {
                     (Metric::GpuMemClock, g.memory_clock_mhz),
                     (Metric::GpuPower, g.power_w),
                     (Metric::GpuVoltage, g.voltage_mv),
+                    (Metric::GpuLimit, g.limit.map(GpuLimit::value)),
                     (Metric::GpuFan, g.fan_pct),
                     (Metric::VramUsage, vram_pct),
                     (Metric::Fps, frames.fps),

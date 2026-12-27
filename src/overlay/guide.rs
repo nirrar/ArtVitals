@@ -85,6 +85,7 @@ impl OverlayApp {
         self.settings.guide = None;
         if !self.config.guide_seen {
             self.config.guide_seen = true;
+            self.config.last_version = crate::VERSION.to_owned();
             self.mark_dirty();
         }
     }

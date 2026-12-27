@@ -23,6 +23,7 @@ use windows::core::{PCSTR, w};
 
 use super::gpu::GpuReading;
 use crate::i18n::tr;
+use crate::metrics::GpuLimit;
 
 const CTL_RESULT_SUCCESS: i32 = 0;
 /// CTL_MAKE_VERSION(CTL_IMPL_MAJOR_VERSION = 1, CTL_IMPL_MINOR_VERSION = 1).
@@ -483,6 +484,17 @@ impl IntelGpu {
             r.memory_clock_mhz = as_f32(&t.vram_current_clock_frequency).filter(|&v| v > 0.0);
             // IGCL podaje wolty.
             r.voltage_mv = as_f32(&t.gpu_voltage).filter(|&v| v > 0.0).map(|v| v * 1000.0);
+            r.limit = Some(if t.gpu_temperature_limited != 0 {
+                GpuLimit::Thermal
+            } else if t.gpu_power_limited != 0 || t.gpu_current_limited != 0 {
+                GpuLimit::Power
+            } else if t.gpu_voltage_limited != 0 {
+                GpuLimit::Voltage
+            } else if t.gpu_utilization_limited != 0 {
+                GpuLimit::Headroom
+            } else {
+                GpuLimit::None
+            });
             // Wentylator z telemetrii - jednostka podana w pozycji (RPM albo %).
             let fan = &t.fan_speed[0];
             match fan.units {

@@ -505,6 +505,19 @@ function bands() {
   });
   return root;
 }
+const LIMIT_COLORS = ["--axis", "--green", "--violet", "--yellow", "--critical", "--aqua"];
+function limits() {
+  const root = el("section", "card w12"), seg = el("div", "seg"), legend = el("div", "legend"), names = D.gpuLimit.names;
+  add(root, el("h2", "", tr("Co ograniczało zegar GPU", "What held the GPU clock back")), el("p", "sub", tr("Brak oznacza najwyższy zegar bez ograniczeń. Zapas - karta czekała na procesor, limit FPS albo nie miała co robić.", "None means the top clock with nothing in the way. Headroom - the card was waiting for the CPU or an FPS cap, or had nothing to do.")), seg, legend);
+  updates.push(() => {
+    const count = names.map(() => 0); let n = 0;
+    for (let i = lower(T, view[0]); i < T.length && T[i] <= view[1]; i++) { const v = D.gpuLimit.v[i]; if (v != null) { count[v]++; n++; } }
+    const share = count.map(c => n ? c / n * 100 : 0), shown = share.map((s, i) => [s, i]).filter(([s]) => s > 0).sort((a, b) => b[0] - a[0]);
+    seg.replaceChildren(...shown.map(([s, i]) => { const d = el("div"); d.style.cssText = `flex:${s} 1 0;padding:0;background:var(${LIMIT_COLORS[i]})`; d.setAttribute("role", "img"); d.setAttribute("aria-label", `${names[i]}: ${nf(s, 1)}%`); return d; }));
+    legend.replaceChildren(...shown.map(([s, i]) => { const k = el("span", "key box"); k.style.background = `var(${LIMIT_COLORS[i]})`; return add(el("span"), k, document.createTextNode(names[i] + " "), el("b", "", nf(s, s < 10 ? 1 : 0) + "%")); }));
+  });
+  return root;
+}
 function stutterCard() {
   const root = el("section", "card w6"), list = el("div", "stutters"), sub = el("p", "sub"); add(root, el("h2", "", tr("Najdłuższe zacięcia", "Longest stutters")), sub, list);
   const top = [...STUTTERS].sort((a, b) => FT[b] - FT[a]).slice(0, 12);
@@ -584,6 +597,7 @@ for (const [name, unit, keys, floor, cap] of [
   [tr("Dysk", "Disk"), "MB/s", [["disk_read", "--violet"], ["disk_write", "--yellow"]], 1],
   [tr("Sieć", "Network"), "Mb/s", [["net_down", "--violet"], ["net_up", "--yellow"]], 1],
 ]) { const k = has(keys); if (k.length) grid.append(new TimeChart({ title: `${name} [${unit}]`, size: "w6", plot: "small", data: metricData(k, floor, cap) }).root); }
+if (D.gpuLimit) grid.append(limits());
 grid.append(summaryTable(), dataTable());
 app.append(el("footer", "", `ArtVitals ${D.version} · ${D.exe || "—"} · ${D.date} · ` + tr("1% i 0.1% low liczone z percentyla czasu klatki", "1% and 0.1% lows are frame time percentiles")));
 let timer = 0; addEventListener("resize", () => { clearTimeout(timer); timer = setTimeout(() => charts.forEach(c => c.draw()), 80); });

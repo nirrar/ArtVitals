@@ -5,7 +5,7 @@
 //! Dodatkowo mowi, co teraz ogranicza FPS.
 
 use crate::i18n::tr;
-use crate::metrics::Metric;
+use crate::metrics::{GpuLimit, Metric};
 use crate::sensors::SensorData;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -44,6 +44,10 @@ pub fn problems(data: &SensorData) -> Vec<Problem> {
     }
     check(Metric::VramUsage, (MEMORY_WARN_PCT, MEMORY_CRIT_PCT));
     check(Metric::RamUsage, (MEMORY_WARN_PCT, MEMORY_CRIT_PCT));
+    let limit = data.value(Metric::GpuLimit).map(GpuLimit::from_value);
+    if limit == Some(GpuLimit::Thermal) {
+        problems.push(Problem { critical: false, text: tr("GPU zwalnia przez temperaturę", "GPU slowed by heat").to_owned() });
+    }
     if let (Some(avg), Some(low)) = (data.value(Metric::FpsAvg), data.value(Metric::FpsLow1))
         && low < avg * STUTTER_RATIO
     {
@@ -57,7 +61,12 @@ pub fn problems(data: &SensorData) -> Vec<Problem> {
 pub fn limited_by(data: &SensorData) -> Option<&'static str> {
     data.value(Metric::Fps)?;
     Some(if data.value(Metric::GpuLoad)? >= GPU_LIMIT_PCT {
-        tr("FPS ogranicza karta graficzna", "FPS limited by the GPU")
+        match data.value(Metric::GpuLimit).map(GpuLimit::from_value) {
+            Some(GpuLimit::Power) => tr("FPS ogranicza GPU: limit mocy", "FPS limited by the GPU: power"),
+            Some(GpuLimit::Voltage) => tr("FPS ogranicza GPU: limit napięcia", "FPS limited by the GPU: voltage"),
+            Some(GpuLimit::Thermal) => tr("FPS ogranicza GPU: temperatura", "FPS limited by the GPU: heat"),
+            _ => tr("FPS ogranicza karta graficzna", "FPS limited by the GPU"),
+        }
     } else {
         tr("FPS ogranicza CPU lub limit FPS", "FPS limited by the CPU or a cap")
     })
@@ -95,5 +104,8 @@ mod tests {
     fn bottleneck_needs_a_running_game() {
         assert_eq!(limited_by(&data(&[(Metric::GpuLoad, 99.0)])), None);
         assert!(limited_by(&data(&[(Metric::GpuLoad, 99.0), (Metric::Fps, 90.0)])).is_some());
+        let power = data(&[(Metric::GpuLoad, 99.0), (Metric::Fps, 90.0), (Metric::GpuLimit, GpuLimit::Power.value())]);
+        assert!(limited_by(&power).is_some_and(|text| text.ends_with("limit mocy")) && problems(&power).is_empty());
+        assert_eq!(problems(&data(&[(Metric::GpuLimit, GpuLimit::Thermal.value())])).len(), 1);
     }
 }

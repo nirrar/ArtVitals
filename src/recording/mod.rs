@@ -8,11 +8,13 @@
 //! - `<gra>-<data>.html` - raport z wykresami (`report`), jeden plik bez zaleznosci z sieci,
 //! - `<gra>-<data>.csv` - metryki co interwal odczytu, `<gra>-<data>-frames.csv` - kazda klatka,
 //!
+//! `recordings\comparisons\` - porownania dwoch nagran (`compare`).
 //! Wspolny `recordings\summary.csv` ma jeden wiersz na sesje.
 //!
 //! Klatki trzymaja sie jednej gry: tej ze startu, a gdy jej nie bylo - pierwszej, ktora sie pojawi.
 //! Zalezy od `sensors` (odczyty) i zrodla klatek `FrameSource` (ETW albo tryb demo).
 
+pub mod compare;
 mod report;
 
 use std::fmt::Write as _;
@@ -26,7 +28,7 @@ use windows::Win32::System::SystemInformation::GetLocalTime;
 use windows::core::w;
 
 use crate::i18n::tr;
-use crate::metrics::{Device, Metric};
+use crate::metrics::{Device, GpuLimit, Metric};
 use crate::sensors::SensorData;
 
 const FOLDER_NAME: &str = "recordings";
@@ -428,9 +430,11 @@ fn samples_csv(session: &Session) -> String {
     csv.push('\n');
     for sample in &session.samples {
         let _ = write!(csv, "{:.3}", sample.t);
-        for value in sample.values {
+        for (metric, value) in Metric::ALL.into_iter().zip(sample.values) {
             csv.push(',');
-            if let Some(value) = value.filter(|v| v.is_finite()) {
+            if let Some(value) = value.filter(|_| metric.is_state()) {
+                csv.push_str(GpuLimit::from_value(value).key());
+            } else if let Some(value) = value.filter(|v| v.is_finite()) {
                 let _ = write!(csv, "{value:.2}");
             }
         }

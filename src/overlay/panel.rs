@@ -19,6 +19,7 @@ use crate::games;
 use crate::i18n::tr;
 use crate::metrics::Metric;
 use crate::recording::{self, Status};
+use crate::update::State;
 use crate::widgets;
 
 /// Karty dodawane najczesciej - kafelki do przeciagniecia na ekran.
@@ -75,6 +76,7 @@ impl OverlayApp {
             ui.label(RichText::new(format!("v{}", crate::VERSION)).size(12.0).color(pal.secondary));
         });
         ui.add_space(8.0);
+        self.update_group(ui, pal);
         self.layout_group(ui, pal);
         self.quick_cards(ui, pal, actions);
         self.card_list(ui, pal);
@@ -97,6 +99,19 @@ impl OverlayApp {
         }
         self.recording_group(ui, pal);
         self.settings_group(ui, pal);
+    }
+
+    /// Widoczna tylko, gdy jest nowsza wersja.
+    fn update_group(&mut self, ui: &mut egui::Ui, pal: &Palette) {
+        let State::Newer(version) = self.updates.state() else { return };
+        ui_kit::group(ui, pal, None, None, |ui| {
+            let text = format!("{} {version} - {}", tr("Jest nowa wersja", "New version"), tr("zobacz na GitHubie", "see it on GitHub"));
+            if ui_kit::action_row(ui, pal, &text, pal.accent).clicked()
+                && let Err(err) = recording::open(version.url().as_ref())
+            {
+                self.status = Some((err.to_string(), true));
+            }
+        });
     }
 
     /// Wybor ukladu: wlasny, gotowy albo gry. Karty kazdego sa osobne, wiec zawsze mozna wrocic do wlasnych.
@@ -402,6 +417,10 @@ impl OverlayApp {
                 self.open_last_report();
             }
             ui_kit::divider(ui, pal);
+            if ui_kit::action_row(ui, pal, tr("Porównaj dwa nagrania…", "Compare two recordings…"), pal.accent).clicked() {
+                self.settings.open_sheet(Sheet::Compare);
+            }
+            ui_kit::divider(ui, pal);
             if ui_kit::action_row(ui, pal, tr("Folder nagrań", "Recordings folder"), pal.accent).clicked() {
                 let dir = recording::folder();
                 // Explorer dla nieistniejacego katalogu otwiera Dokumenty.
@@ -433,6 +452,10 @@ impl OverlayApp {
         ui_kit::group(ui, pal, None, None, |ui| {
             if ui_kit::action_row(ui, pal, tr("Przewodnik po programie", "Program guide"), pal.accent).clicked() {
                 self.start_guide();
+            }
+            ui_kit::divider(ui, pal);
+            if ui_kit::action_row(ui, pal, tr("Co nowego w programie", "What's new"), pal.accent).clicked() {
+                open = Some(Sheet::WhatsNew(false));
             }
             ui_kit::divider(ui, pal);
             if ui_kit::action_row(ui, pal, tr("Folder konfiguracji", "Config folder"), pal.accent).clicked()

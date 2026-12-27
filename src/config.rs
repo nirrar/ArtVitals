@@ -5,6 +5,7 @@
 //! Po wczytaniu wartosci sa walidowane (`sanitize`), wiec bledny plik nie wywroci aplikacji.
 //! Zaleznosci: serde, toml.
 
+use std::io::Write as _;
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
@@ -94,6 +95,9 @@ impl WidgetKind {
     pub fn fits(self, metric: Metric) -> bool {
         if self == WidgetKind::Status || metric == Metric::Status {
             return self == WidgetKind::Status && metric == Metric::Status;
+        }
+        if metric.is_state() {
+            return matches!(self, WidgetKind::Number | WidgetKind::Strip);
         }
         self == WidgetKind::Strip || (self == WidgetKind::Fans) == (metric == Metric::FanSpeed)
     }
@@ -289,7 +293,11 @@ impl WidgetFooter {
 
     /// Czy stopka pasuje do karty z dana metryka glowna (pasek VRAM tylko na kartach GPU).
     pub fn fits(self, metric: Metric) -> bool {
-        self != WidgetFooter::VramBar || metric.device() == crate::metrics::Device::Gpu
+        match self {
+            WidgetFooter::None => true,
+            WidgetFooter::VramBar => metric.device() == crate::metrics::Device::Gpu,
+            WidgetFooter::Stats | WidgetFooter::Segments => !metric.is_state(),
+        }
     }
 
     pub fn label(self) -> &'static str {
@@ -608,6 +616,7 @@ impl WidgetConfig {
 
     pub fn add_extra(&mut self, metric: Metric, chart: ExtraChart) {
         if self.accepts_extra(metric) && !self.has_extra(metric) && self.extra.len() < self.max_extras() {
+            let chart = if metric.is_state() { ExtraChart::Value } else { chart };
             self.edit_extras(|extra| extra.push(ExtraMetric { metric, chart }));
         }
     }
@@ -655,6 +664,8 @@ impl WidgetConfig {
     pub fn accepts_extra(&self, metric: Metric) -> bool {
         metric != self.metric
             && metric != Metric::Status
+            // Slowa nie da sie pokazac jako paska ani pierscienia.
+            && !(metric.is_state() && matches!(self.kind, WidgetKind::Bar | WidgetKind::Gauge))
             && (self.kind == WidgetKind::Strip || metric.device() == self.metric.device())
     }
 
@@ -672,17 +683,18 @@ impl WidgetConfig {
     /// Usuwa wszystko, co nie pasuje do metryki glownej (po jej zmianie albo recznej edycji pliku).
     pub fn drop_mismatched(&mut self) {
         let primary = self.metric;
-        let any_device = self.kind == WidgetKind::Strip;
+        let accepted: Vec<Metric> = Metric::ALL.into_iter().filter(|m| self.accepts_extra(*m)).collect();
         let max = self.max_extras();
         let mut seen = std::collections::HashSet::new();
         self.edit_extras(|extra| {
-            extra.retain(|e| {
-                e.metric != primary && (any_device || e.metric.device() == primary.device()) && seen.insert(e.metric)
-            });
+            extra.retain(|e| accepted.contains(&e.metric) && seen.insert(e.metric));
+            for state in extra.iter_mut().filter(|e| e.metric.is_state()) {
+                state.chart = ExtraChart::Value;
+            }
             extra.truncate(max);
         });
         if !self.footer.fits(primary) {
-            self.footer = WidgetFooter::Stats;
+            self.footer = if primary.is_state() { WidgetFooter::None } else { WidgetFooter::Stats };
         }
     }
 
@@ -717,6 +729,7 @@ pub fn default_accent(metric: Metric) -> [u8; 3] {
         Metric::GpuFan => [170, 220, 120],
         Metric::CpuVoltage => [190, 160, 255],
         Metric::GpuVoltage => [255, 170, 210],
+        Metric::GpuLimit => [255, 214, 120],
         // Zielony jak "wszystko dobrze" - pierwszy blad i tak zmienia liczbe na czerwona.
         Metric::WheaErrors => [120, 226, 84],
         Metric::Fps | Metric::FpsAvg => [120, 226, 84],
@@ -739,7 +752,7 @@ pub fn default_icon(metric: Metric) -> WidgetIcon {
         Metric::VramUsage => WidgetIcon::Memory,
         Metric::CpuTemp | Metric::GpuTemp | Metric::GpuMemTemp => WidgetIcon::Thermometer,
         Metric::GpuHotspot => WidgetIcon::Fire,
-        Metric::CpuClock | Metric::GpuClock | Metric::GpuMemClock => WidgetIcon::Gauge,
+        Metric::CpuClock | Metric::GpuClock | Metric::GpuMemClock | Metric::GpuLimit => WidgetIcon::Gauge,
         Metric::CpuPower | Metric::GpuPower | Metric::CpuVoltage | Metric::GpuVoltage => WidgetIcon::Lightning,
         Metric::WheaErrors => WidgetIcon::Fire,
         Metric::GpuFan => WidgetIcon::Fan,
@@ -776,6 +789,12 @@ pub struct Config {
     pub settings_hotkey: String,
     /// Globalny skrot startu/stopu nagrywania sesji.
     pub record_hotkey: String,
+    /// Globalny skrot przelaczajacy uklady kart w grze; pusty = wylaczony.
+    pub layout_hotkey: String,
+    /// Gotowe uklady (`LayoutPreset::key`) przelaczane skrotem, poza ukladem gry i wlasnym.
+    pub layout_cycle: Vec<String>,
+    /// Czy raz na dobe sprawdzac na GitHubie numer najnowszej wersji.
+    pub check_updates: bool,
     /// Po ilu sekundach nagrywanie samo sie konczy (0 = dopiero po skrocie albo zamknieciu gry).
     pub record_seconds: u32,
     /// Czy okno konfiguracji ma sie otworzyc przy starcie programu.
@@ -799,6 +818,8 @@ pub struct Config {
     pub preview_compact: bool,
     /// Czy przewodnik po programie zostal juz ukonczony albo pominiety.
     pub guide_seen: bool,
+    /// Wersja programu, ktorej liste zmian uzytkownik juz widzial (`whats_new`).
+    pub last_version: String,
     pub animations: bool,
     /// Globalny mnoznik krycia calego overlaya 0.1..1.
     pub overlay_opacity: f32,
@@ -896,6 +917,9 @@ impl Default for Config {
             overlay_hotkey: "ctrl+shift+H".to_owned(),
             settings_hotkey: "ctrl+shift+O".to_owned(),
             record_hotkey: "ctrl+shift+F9".to_owned(),
+            layout_hotkey: String::new(),
+            layout_cycle: [LayoutPreset::GamePerformance, LayoutPreset::GpuOverclock].map(|p| p.key().to_owned()).to_vec(),
+            check_updates: false,
             record_seconds: 0,
             show_settings_on_start: true,
             overlay_visible: true,
@@ -910,6 +934,7 @@ impl Default for Config {
             group_margin: 16.0,
             preview_compact: true,
             guide_seen: false,
+            last_version: String::new(),
             animations: true,
             overlay_opacity: 1.0,
             font_boost: 0,
@@ -961,9 +986,19 @@ pub fn suggested_widget(id: u64, metric: Metric, kind: WidgetKind, pos: [f32; 2]
     let footer = match (metric, kind) {
         (_, WidgetKind::Gauge | WidgetKind::Fans | WidgetKind::Strip | WidgetKind::Status) => WidgetFooter::None,
         (Metric::GpuLoad, _) => WidgetFooter::VramBar,
+        (metric, _) if metric.is_state() => WidgetFooter::None,
         _ => WidgetFooter::Stats,
     };
     widget.with_footer(footer)
+}
+
+/// Krok przelaczania ukladow skrotem.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LayoutStep {
+    /// Uklad gry, a poza nia wlasny.
+    Auto,
+    Own,
+    Setup(LayoutPreset),
 }
 
 /// Gotowy uklad do wyboru w oknie konfiguracji.
@@ -1047,8 +1082,8 @@ impl LayoutPreset {
                 "GPU near 100% is normal - the card is the limit. If the GPU is clearly lower and FPS is too low, the CPU or an FPS cap is the limit. 1% low far below the average and frame time spikes mean stutter: check whether VRAM or RAM is running out and whether the disk is busy.",
             ),
             LayoutPreset::GpuOverclock => tr(
-                "Zegar powinien trzymać się wysoko pod obciążeniem. Gdy spada, zwykle ogranicza go limit mocy albo temperatura - zobacz moc i hotspot. Po podkręceniu pamięci patrz na FPS: gdy przestaje rosnąć albo spada, pamięć poprawia błędy i zegar jest za wysoki.",
-                "The clock should stay high under load. When it drops, the power limit or temperature is usually the cause - see power and hotspot. After overclocking memory watch FPS: when it stops growing or falls, the memory is correcting errors and the clock is too high.",
+                "Zegar powinien trzymać się wysoko pod obciążeniem. „GPU LIMIT” mówi, co go trzyma: Moc (podnieś limit mocy), Temp. (popraw chłodzenie) albo Napięcie (karta doszła do swojej granicy). Po podkręceniu pamięci patrz na FPS: gdy przestaje rosnąć albo spada, pamięć poprawia błędy i zegar jest za wysoki.",
+                "The clock should stay high under load. \"GPU LIMIT\" shows what holds it back: Power (raise the power limit), Temp. (improve cooling) or Voltage (the card has reached its ceiling). After overclocking memory watch FPS: when it stops growing or falls, the memory is correcting errors and the clock is too high.",
             ),
             LayoutPreset::GpuUndervolt => tr(
                 "Cel: niższe napięcie i moc przy tym samym zegarze i FPS. Zegar ma stać równo na ustawionym punkcie krzywej. Porównaj 1% low sprzed zmiany i po niej. Zawieszenie gry albo restart sterownika oznacza za niskie napięcie.",
@@ -1110,15 +1145,15 @@ impl LayoutPreset {
                 ]
             }
             LayoutPreset::GpuOverclock => vec![
-                // Trzy dodatki trafiaja do siatki pod liczba - przy dwoch szerokie "10.5 GHz" gubi podpis.
-                detailed(GpuClock, &[GpuMemClock, GpuVoltage, GpuLoad]),
+                // Dodatki trafiaja do siatki pod liczba - przy dwoch szerokie "10.5 GHz" gubi podpis.
+                detailed(GpuClock, &[GpuMemClock, GpuVoltage, GpuLoad, GpuLimit]),
                 detailed(GpuPower, &[GpuFan]),
                 detailed(GpuTemp, &[GpuHotspot, GpuMemTemp]),
                 fps(),
             ],
             LayoutPreset::GpuUndervolt => vec![
                 detailed(GpuVoltage, &[GpuLoad]),
-                detailed(GpuClock, &[]),
+                detailed(GpuClock, &[GpuLimit]),
                 detailed(GpuPower, &[GpuTemp, GpuHotspot]),
                 fps(),
             ],
@@ -1241,6 +1276,7 @@ impl Config {
         if LayoutPreset::by_key(&self.setup).is_none() {
             self.setup.clear();
         }
+        self.layout_cycle.retain(|key| LayoutPreset::by_key(key).is_some());
         for (widgets, groups) in self.all_layouts() {
             sanitize_groups(groups);
             sanitize_widgets(widgets);
@@ -1264,6 +1300,23 @@ impl Config {
             Some(game) if !setup.is_some_and(LayoutPreset::overrides_games) => Some(game),
             _ => setup.map(|s| s.key().to_owned()),
         }
+    }
+
+    /// Nastepny uklad dla skrotu: automatyczny -> wlasny (gdy dziala gra z ukladem `game`) -> wybrane gotowe -> od nowa.
+    /// `own_forced` = w grze pokazywany jest teraz uklad wlasny zamiast ukladu gry.
+    pub fn next_layout(&self, game: bool, own_forced: bool) -> LayoutStep {
+        let mut steps = vec![LayoutStep::Auto];
+        if game {
+            steps.push(LayoutStep::Own);
+        }
+        steps.extend(LayoutPreset::all().filter(|p| self.layout_cycle.iter().any(|key| key == p.key())).map(LayoutStep::Setup));
+        let current = match LayoutPreset::by_key(&self.setup) {
+            Some(setup) => LayoutStep::Setup(setup),
+            None if own_forced && game => LayoutStep::Own,
+            None => LayoutStep::Auto,
+        };
+        // Uklad spoza listy (wybrany w oknie) wraca do automatycznego.
+        steps.iter().position(|step| *step == current).map_or(LayoutStep::Auto, |i| steps[(i + 1) % steps.len()])
     }
 
     /// Klucz gry albo gotowego ukladu, ktory jest teraz pokazywany; `None` = uklad glowny.
@@ -1378,7 +1431,10 @@ fn sanitize_widgets(widgets: &mut [WidgetConfig]) {
         if reversed {
             std::mem::swap(&mut widget.warn_threshold, &mut widget.crit_threshold);
         }
-        widget.title.truncate(64);
+        // Wedlug znakow, nie bajtow - ciecie w srodku litery (np. polskiej) konczy program.
+        if let Some((end, _)) = widget.title.char_indices().nth(MAX_TITLE_CHARS) {
+            widget.title.truncate(end);
+        }
         if !widget.kind.fits(widget.metric) {
             widget.set_kind(WidgetKind::for_metric(widget.metric)[0]);
         }
@@ -1420,6 +1476,9 @@ impl Config {
 fn finite_or(value: f32, fallback: f32) -> f32 {
     if value.is_finite() { value } else { fallback }
 }
+
+/// Najdluzszy tytul karty - tyle znakow przyjmuje tez pole w oknie konfiguracji.
+pub const MAX_TITLE_CHARS: usize = 64;
 
 /// Zmienna srodowiskowa wymuszajaca katalog konfiguracji (testy, kilka profili).
 const CONFIG_DIR_ENV: &str = "ARTVITALS_CONFIG_DIR";
@@ -1487,28 +1546,38 @@ fn migrate_legacy_config(path: &std::path::Path) {
 pub fn load_or_create() -> Config {
     let path = config_path();
     migrate_legacy_config(&path);
-    match std::fs::read_to_string(&path) {
-        Ok(text) => match Config::from_toml(&text) {
-            Ok(config) => return config,
-            Err(err) => {
-                log::error!("Niepoprawny {}: {err}", path.display());
-                let backup = path.with_extension("toml.broken");
-                if let Err(err) = std::fs::copy(&path, &backup) {
-                    log::warn!("Nie udalo sie zrobic kopii {}: {err}", backup.display());
-                }
-            }
-        },
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            log::info!("Brak konfiguracji, tworze domyslna: {}", path.display());
-        }
-        Err(err) => log::error!("Nie mozna odczytac {}: {err}", path.display()),
-    }
+    let can_replace = match load(&path) {
+        Ok(config) => return config,
+        Err(can_replace) => can_replace,
+    };
     let config = Config::default();
     config.apply_language();
-    if let Err(err) = save(&config) {
+    if can_replace && let Err(err) = save(&config) {
         log::error!("Nie udalo sie zapisac domyslnej konfiguracji: {err}");
     }
     config
+}
+
+/// Wczytuje plik. `Err(true)` = mozna go zastapic domyslnym (nie istnieje albo ma juz kopie `.broken`).
+fn load(path: &std::path::Path) -> Result<Config, bool> {
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            log::info!("Brak konfiguracji, tworze domyslna: {}", path.display());
+            return Err(true);
+        }
+        Err(err) => {
+            log::error!("Nie mozna odczytac {}: {err}", path.display());
+            return Err(false);
+        }
+    };
+    // Zly zapis znakow (np. UTF-16 z edytora) to taki sam blad pliku jak zla skladnia.
+    let parsed = String::from_utf8(bytes).map_err(|err| err.to_string()).and_then(|text| Config::from_toml(&text).map_err(|err| err.to_string()));
+    parsed.map_err(|err| {
+        log::error!("Niepoprawny {}: {err}", path.display());
+        let backup = path.with_extension("toml.broken");
+        std::fs::copy(path, &backup).inspect_err(|err| log::warn!("Nie udalo sie zrobic kopii {}: {err}", backup.display())).is_ok()
+    })
 }
 
 /// Zapisuje konfiguracje atomowo (plik tymczasowy + rename), zeby watcher
@@ -1518,7 +1587,11 @@ pub fn save(config: &Config) -> std::io::Result<String> {
     let dir = config_dir();
     std::fs::create_dir_all(&dir)?;
     let tmp = dir.join(format!("{CONFIG_FILE_NAME}.tmp"));
-    std::fs::write(&tmp, &text)?;
+    // Dane na dysk przed podmiana - zawieszenie komputera (np. przy podkrecaniu) nie zostawi pustego pliku.
+    let mut file = std::fs::File::create(&tmp)?;
+    file.write_all(text.as_bytes())?;
+    file.sync_all()?;
+    drop(file);
     std::fs::rename(&tmp, config_path())?;
     Ok(text)
 }
@@ -1593,6 +1666,35 @@ mod tests {
         config.set_font_boost(0);
         assert!((config.widgets[0].size[0] - original[0]).abs() < 0.01);
         assert!((config.widgets[0].size[1] - original[1]).abs() < 0.01);
+    }
+
+    #[test]
+    fn layout_hotkey_cycles_and_returns_to_automatic() {
+        let mut config = Config::default();
+        assert!(config.layout_hotkey.is_empty());
+        let (first, second) = (LayoutPreset::GamePerformance, LayoutPreset::GpuOverclock);
+        assert_eq!(config.next_layout(false, false), LayoutStep::Setup(first));
+        assert_eq!(config.next_layout(true, false), LayoutStep::Own);
+        assert_eq!(config.next_layout(true, true), LayoutStep::Setup(first));
+        config.setup = first.key().to_owned();
+        assert_eq!(config.next_layout(true, false), LayoutStep::Setup(second));
+        config.setup = second.key().to_owned();
+        assert_eq!(config.next_layout(true, false), LayoutStep::Auto);
+        config.setup = LayoutPreset::RamTest.key().to_owned();
+        assert_eq!(config.next_layout(false, false), LayoutStep::Auto);
+        config.setup.clear();
+        config.layout_cycle.clear();
+        assert_eq!(config.next_layout(false, false), LayoutStep::Auto);
+    }
+
+    #[test]
+    fn state_metric_is_only_a_value() {
+        let limit = suggested_widget(1, Metric::GpuLimit, WidgetKind::Graph, [0.0, 0.0]);
+        assert_eq!((limit.kind, limit.footer), (WidgetKind::Number, WidgetFooter::None));
+        let mut card = WidgetConfig::new(2, Metric::GpuClock, WidgetKind::Graph, [0.0, 0.0]).with_extra(Metric::GpuLimit, ExtraChart::Separate);
+        assert_eq!(card.extra[0].chart, ExtraChart::Value);
+        card.set_kind(WidgetKind::Gauge);
+        assert!(card.extra.is_empty());
     }
 
     #[test]
@@ -1806,5 +1908,117 @@ mod tests {
         let config = Config::from_toml("grid_size = 16.0").unwrap();
         assert_eq!(config.grid_size, 16.0);
         assert_eq!(config.settings_hotkey, Config::default().settings_hotkey);
+    }
+
+    #[test]
+    fn long_title_with_polish_letters_is_cut_safely() {
+        let mut config = Config::default();
+        config.widgets[0].title = "ż".repeat(100);
+        config.widgets[1].title = format!("a{}", "ż".repeat(63));
+        let back = Config::from_toml(&config.to_toml().unwrap()).unwrap();
+        assert_eq!(back.widgets[0].title.chars().count(), MAX_TITLE_CHARS);
+        // Tyle znakow przyjmuje pole w oknie - nic nie moze przepasc.
+        assert_eq!(back.widgets[1].title, config.widgets[1].title);
+    }
+
+    #[test]
+    fn unreadable_config_is_backed_up_before_replacing() {
+        let dir = std::env::temp_dir().join(format!("artvitals-config-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(CONFIG_FILE_NAME);
+        assert_eq!(load(&path), Err(true));
+        let utf16: Vec<u8> = "grid_size = 16.0".encode_utf16().flat_map(u16::to_le_bytes).chain([0xFF, 0xFE]).collect();
+        for broken in [utf16.as_slice(), b"grid_size = = 1", &[0; 64]] {
+            std::fs::write(&path, broken).unwrap();
+            assert_eq!(load(&path), Err(true));
+            assert_eq!(std::fs::read(path.with_extension("toml.broken")).unwrap(), broken);
+        }
+        std::fs::write(&path, "\u{feff}grid_size = 16.0").unwrap();
+        assert_eq!(load(&path).map(|c| c.grid_size), Ok(16.0));
+        // Katalog zamiast pliku = nie da sie odczytac; niczego nie nadpisujemy.
+        assert_eq!(load(&dir), Err(false));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Prosty generator liczb (xorshift) - test ma byc powtarzalny.
+    struct Rng(u64);
+
+    impl Rng {
+        fn below(&mut self, n: usize) -> usize {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            (self.0 % n as u64) as usize
+        }
+    }
+
+    #[test]
+    fn damaged_config_never_panics_and_repairs_once() {
+        let mut full = Config::default();
+        for (i, preset) in LayoutPreset::all().enumerate() {
+            full.show_layout(Some(preset.key()));
+            if i % 2 == 0 {
+                full.mark_pristine();
+            }
+        }
+        full.show_layout(None);
+        let text = full.to_toml().unwrap();
+        let lines: Vec<&str> = text.lines().collect();
+        let junk = ["nan", "inf", "-inf", "-1", "0", "1e38", "-1e38", "9223372036854775807", "\"\"", "\"gpu_limit\"", "\"strip\"", "\"status\"", "\"żółć\"", "[]", "true"];
+        let mut rng = Rng(0x9E37_79B9_7F4A_7C15);
+        let mut accepted = 0;
+        for _ in 0..300 {
+            let mut damaged: Vec<String> = lines.iter().map(|l| (*l).to_owned()).collect();
+            for _ in 0..=rng.below(4) {
+                let at = rng.below(damaged.len());
+                match rng.below(4) {
+                    0 => drop(damaged.remove(at)),
+                    1 => damaged.swap(at, 0),
+                    _ => {
+                        if let Some((key, _)) = damaged[at].clone().split_once(" = ") {
+                            damaged[at] = format!("{key} = {}", junk[rng.below(junk.len())]);
+                        }
+                    }
+                }
+            }
+            let Ok(config) = Config::from_toml(&damaged.join("\n")) else { continue };
+            accepted += 1;
+            let again = Config::from_toml(&config.to_toml().unwrap()).unwrap();
+            assert_eq!(again, config);
+        }
+        assert!(accepted > 30, "za malo poprawnych plikow: {accepted}");
+    }
+
+    #[test]
+    fn random_layout_switching_keeps_the_own_layout() {
+        let mut config = Config { layout_cycle: LayoutPreset::all().map(|p| p.key().to_owned()).collect(), ..Config::default() };
+        config.widgets[0].title = "Mój".to_owned();
+        let own = CardLayout::of(&config);
+        let games = [None, Some("cs2"), Some("My.exe")];
+        let (mut game, mut forced) = (None, false);
+        let mut rng = Rng(42);
+        for step in 0..400 {
+            match rng.below(6) {
+                0 => (game, forced) = (games[rng.below(games.len())], false),
+                1 if config.active_game().is_some() => config.widgets[0].title = format!("zmiana {step}"),
+                2 if config.active_game().is_some() => drop(config.forget_active_game()),
+                3 => config = Config::from_toml(&config.to_toml().unwrap()).unwrap(),
+                _ => {
+                    forced = false;
+                    match config.next_layout(game.is_some(), forced) {
+                        LayoutStep::Auto => config.setup.clear(),
+                        LayoutStep::Own => (config.setup, forced) = (String::new(), true),
+                        LayoutStep::Setup(setup) => config.setup = setup.key().to_owned(),
+                    }
+                }
+            }
+            let wanted = if forced { None } else { config.wanted_layout(game.map(str::to_owned)) };
+            if config.show_layout(wanted.as_deref()) {
+                config.mark_pristine();
+            }
+            let mut saved = Config::from_toml(&config.to_toml().unwrap()).unwrap();
+            saved.show_layout(None);
+            assert!(CardLayout::of(&saved) == own, "krok {step}");
+        }
     }
 }

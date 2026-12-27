@@ -409,6 +409,8 @@ impl FpsMonitor {
             let frequency = log.qpc_frequency;
             let timeout = (ACTIVE_TIMEOUT_S * frequency) as i64;
             log.processes.retain(|_, p| p.last_present.is_some_and(|t| now - t < (MAX_KEEP_S * frequency) as i64));
+            // Windows uzywa PID ponownie - stara nazwa nie moze przejsc na inna gre.
+            self.names.retain(|pid, _| log.processes.contains_key(pid));
             let mut active: Vec<(u32, usize)> = log
                 .processes
                 .iter()

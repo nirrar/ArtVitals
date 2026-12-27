@@ -1,5 +1,5 @@
 //! Globalne skroty klawiszowe: pokaz/ukryj overlay w grze, otworz/zamknij okno konfiguracji,
-//! start/stop nagrywania sesji.
+//! start/stop nagrywania sesji, nastepny uklad kart.
 //!
 //! `GlobalHotKeyManager` musi powstac w watku z petla komunikatow Win32 - czyli
 //! w glownym watku eframe (tworzymy go w `OverlayApp::new`).
@@ -13,6 +13,7 @@ use eframe::egui::{self, Key, Modifiers};
 use global_hotkey::hotkey::HotKey;
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
 
+use crate::config::Config;
 use crate::i18n::tr;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -23,16 +24,39 @@ pub enum HotkeySlot {
     Settings,
     /// Zacznij/zakoncz nagrywanie sesji.
     Recording,
+    /// Przelacz na nastepny uklad kart (domyslnie nieustawiony).
+    Layout,
 }
 
 impl HotkeySlot {
-    pub const ALL: [HotkeySlot; 3] = [HotkeySlot::Overlay, HotkeySlot::Settings, HotkeySlot::Recording];
+    pub const ALL: [HotkeySlot; 4] =
+        [HotkeySlot::Overlay, HotkeySlot::Settings, HotkeySlot::Recording, HotkeySlot::Layout];
 
     pub fn index(self) -> usize {
         match self {
             HotkeySlot::Overlay => 0,
             HotkeySlot::Settings => 1,
             HotkeySlot::Recording => 2,
+            HotkeySlot::Layout => 3,
+        }
+    }
+
+    /// Skrot zapisany w konfiguracji; pusty = wylaczony.
+    pub fn text(self, config: &Config) -> &str {
+        match self {
+            HotkeySlot::Overlay => &config.overlay_hotkey,
+            HotkeySlot::Settings => &config.settings_hotkey,
+            HotkeySlot::Recording => &config.record_hotkey,
+            HotkeySlot::Layout => &config.layout_hotkey,
+        }
+    }
+
+    pub fn text_mut(self, config: &mut Config) -> &mut String {
+        match self {
+            HotkeySlot::Overlay => &mut config.overlay_hotkey,
+            HotkeySlot::Settings => &mut config.settings_hotkey,
+            HotkeySlot::Recording => &mut config.record_hotkey,
+            HotkeySlot::Layout => &mut config.layout_hotkey,
         }
     }
 }
@@ -65,7 +89,14 @@ impl Hotkeys {
 
     /// Rejestruje nowy skrot w danym miejscu. Przy bledzie (np. skrot zajety przez inny
     /// program albo uzyty juz w drugim miejscu) przywraca poprzedni i zwraca opis problemu.
+    /// Pusty tekst wylacza skrot.
     pub fn set(&mut self, slot: HotkeySlot, text: &str) -> Result<(), String> {
+        if text.trim().is_empty() {
+            if let Some((manager, previous)) = self.manager.as_ref().zip(self.current[slot.index()].take()) {
+                let _ = manager.unregister(previous);
+            }
+            return Ok(());
+        }
         let hotkey: HotKey = text.parse().map_err(|err| format!("{} \"{text}\": {err}", tr("Niepoprawny skrót", "Invalid shortcut")))?;
         let Some(manager) = &self.manager else {
             return Err(tr("Menedżer skrótów nie działa", "Shortcut manager is not working").to_owned());
@@ -105,6 +136,21 @@ impl Hotkeys {
                 ))
             }
         }
+    }
+
+    /// Przechodzi ze skrotow `old` na `new`. Zmieniane sa najpierw zwalniane, bo dwie akcje mogly zamienic
+    /// sie skrotami. Zajetego skrotu nie da sie ustawic - wtedy zostaje poprzedni, jesli jest wolny.
+    pub fn replace(&mut self, old: &Config, new: &Config) -> Result<(), String> {
+        let changed: Vec<HotkeySlot> = HotkeySlot::ALL.into_iter().filter(|slot| slot.text(old) != slot.text(new)).collect();
+        for slot in &changed {
+            self.set(*slot, "")?;
+        }
+        let failed: Vec<(HotkeySlot, String)> =
+            changed.into_iter().filter_map(|slot| self.set(slot, slot.text(new)).err().map(|err| (slot, err))).collect();
+        for (slot, _) in &failed {
+            let _ = self.set(*slot, slot.text(old));
+        }
+        failed.into_iter().next().map_or(Ok(()), |(_, err)| Err(err))
     }
 
     /// Zwraca skroty wcisniete od ostatniego wywolania.
@@ -211,5 +257,29 @@ mod tests {
         let keys = selectable_keys();
         assert!(keys.contains(&Key::O) && keys.contains(&Key::F12) && keys.contains(&Key::Home));
         assert!(!keys.contains(&Key::Escape));
+    }
+
+    /// Rejestruje na chwile prawdziwe skroty w systemie: `cargo test -- --ignored swapped_shortcuts`.
+    #[test]
+    #[ignore = "zajmuje globalne skroty w systemie"]
+    fn swapped_shortcuts_are_both_registered() {
+        let config = |overlay: &str, settings: &str| Config {
+            overlay_hotkey: overlay.to_owned(),
+            settings_hotkey: settings.to_owned(),
+            record_hotkey: String::new(),
+            ..Config::default()
+        };
+        let (none, a, b) = (config("", ""), "ctrl+alt+shift+F9", "ctrl+alt+shift+F10");
+        let mut hotkeys = Hotkeys::new(&egui::Context::default());
+        let ids = |hotkeys: &Hotkeys| [0, 1].map(|i| hotkeys.current[i].map(|h| h.id()));
+        hotkeys.replace(&none, &config(a, b)).unwrap();
+        let before = ids(&hotkeys);
+        hotkeys.replace(&config(a, b), &config(b, a)).unwrap();
+        assert_eq!(ids(&hotkeys), [before[1], before[0]]);
+        // Bledny skrot zostawia poprzedni.
+        assert!(hotkeys.replace(&config(b, a), &config("ctrl+??", a)).is_err());
+        assert_eq!(ids(&hotkeys), [before[1], before[0]]);
+        hotkeys.replace(&config(b, a), &none).unwrap();
+        assert_eq!(ids(&hotkeys), [None, None]);
     }
 }

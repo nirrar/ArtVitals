@@ -232,14 +232,14 @@ pub fn toggle(ui: &mut egui::Ui, pal: &Palette, on: &mut bool) -> Response {
 /// Kontrolka segmentowa na cala szerokosc; zwraca true, gdy zmieniono wybor.
 pub fn segmented<T: PartialEq + Copy>(ui: &mut egui::Ui, pal: &Palette, value: &mut T, options: &[(T, &str)]) -> bool {
     let height = 32.0;
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
+    let (rect, area) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
     let painter = ui.painter();
     painter.rect_filled(rect, CornerRadius::same(9), pal.control_track.gamma_multiply(0.7));
     let segment_w = rect.width() / options.len() as f32;
     let mut changed = false;
     for (i, (option, label)) in options.iter().enumerate() {
         let seg = Rect::from_min_size(pos2(rect.left() + segment_w * i as f32, rect.top()), vec2(segment_w, height));
-        let response = ui.interact(seg, ui.scope_id().with(("segment", i)), Sense::click());
+        let response = ui.interact(seg, area.id.with(("segment", i)), Sense::click());
         let selected = *value == *option;
         if selected {
             let knob = seg.shrink(2.0);

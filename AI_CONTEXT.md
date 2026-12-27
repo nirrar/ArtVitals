@@ -39,6 +39,14 @@ Dane w raporcie wstawiac tylko przez `textContent`. Test: debug + `ARTVITALS_DEM
 Grupy kart (`overlay/groups.rs`): karta z `anchor` != `Free` ma pozycję wyliczaną co klatkę przez `groups::arrange`,
 a kolejność w grupie = kolejność w `Config::widgets`. Podgląd (`overlay/canvas.rs`) skraca puste miejsce przez `ScreenMap`,
 więc piksele przeliczać tylko przez `Geometry`. Przeciąganie prowadzi globalny stan myszy, nie odpowiedź kontrolki.
+Limit GPU (`Metric::GpuLimit`, wartość = numer `GpuLimit`): metryka-słowo (`Metric::is_state`) - bez wykresu, średniej
+i animacji. NVAPI PerfPoliciesGetStatus, zapasowo NVML, Intel z flag IGCL, AMD brak. Sterownik zgłasza „bezczynność” także
+przy 100% obciążenia na maksymalnym zegarze, stąd `limit_at_load`. Na RTX 4070 Ti potwierdzone: moc i brak limitu.
+Porównanie nagrań (`recording/compare.rs` + `compare.html`) czyta JSON z gotowych raportów - format danych w `report.rs`
+musi zostać zgodny wstecz, a definicje statystyk w obu szablonach takie same.
+Skrót układów: `Config::next_layout` (automatyczny → własny w grze → `layout_cycle`). Nowe wersje: `update.rs` (WinHTTP,
+tylko nagłówek `Location`). Przy wydaniu z nowymi funkcjami dopisz wpis PL/EN w `whats_new.rs` - okno „Co nowego”.
+
 Układy gier (`games.rs`, `Config::show_layout`): `Config::widgets`/`groups` to zawsze układ POKAZYWANY; układ główny czeka
 wtedy w `Config::active` (poza plikiem), a `to_toml` przed zapisem wraca do głównego. Nietknięty szablon nie trafia do pliku
 (`mark_pristine`), więc poprawki szablonów dochodzą do użytkowników. Przełącza `app.rs::follow_running_game`.

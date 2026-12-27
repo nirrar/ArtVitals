@@ -8,6 +8,29 @@ Wersjonowanie semantyczne (`MAJOR.MINOR.PATCH`), numer w `Cargo.toml`:
 Wersja jest widoczna w oknie konfiguracji (przy tytule), w podpowiedzi ikony w zasobniku
 i w pierwszej linii `overlay.log` (obok exe w wersji portable albo w `%APPDATA%\ArtVitals`).
 
+## [0.12.0] - 2026-12-27
+### Dodane
+- **Co ogranicza GPU** (NVIDIA, Intel): moc, temperatura, napięcie albo zapas mocy. Jako karta „Liczba” lub pasek
+  kompaktowy, jako wartość na innych kartach GPU, w układach do podkręcania i undervoltingu, na karcie „Status”,
+  w raporcie z nagrania i w CSV.
+- **Porównanie dwóch nagrań** („Nagrywanie” → „Porównaj dwa nagrania…”): jeden plik HTML z tabelą „przed i po”, różnicami
+  w procentach, FPS na wat i wspólnymi wykresami. Działa też z nagraniami ze starszych wersji.
+- **Skrót do przełączania układów w grze.** Domyślnie wyłączony, ustawia się go w Ogólnych. Tam też wybiera się, które
+  układy przełącza, i włącza wykrywanie gry.
+- **Sprawdzanie nowych wersji**, domyślnie wyłączone. Raz na dobę pyta GitHuba o numer wersji i pokazuje link,
+  niczego nie pobiera.
+- **Okno „Co nowego”** po aktualizacji programu; później dostępne z panelu bocznego.
+- Nowe pola w `config.toml`: `layout_hotkey`, `layout_cycle`, `check_updates`, `last_version`.
+### Poprawione
+- Przełączniki segmentowe w Ogólnych (długość nagrania, motyw, język) miały wspólne identyfikatory.
+- Długi tytuł karty z polskimi literami (ponad 64 bajty) wyłączał program, także przy każdym następnym starcie.
+- Nieczytelny `config.toml` (np. zapisany jako UTF-16) był zastępowany domyślnym bez kopii. Teraz zostaje
+  `config.toml.broken`, a pliku, którego nie da się odczytać, program przy starcie nie nadpisuje.
+- Konfiguracja jest zapisywana na dysk przed podmianą pliku - zawieszenie komputera nie powinno zostawić pustego.
+- Ponowny wybór zapisanego już tła podglądu (albo nieudany wybór pliku) kasował to tło.
+- „Anuluj” w Ogólnych po zamianie dwóch skrótów miejscami nie przywracało ich w systemie.
+- Po długim działaniu programu nowa gra mogła dostać nazwę innej, już zamkniętej.
+
 ## [0.11.1] - 2026-12-27
 ### Zmienione
 - Gotowe układy są na liście rozwijanej „Układ”, razem z układami gier. Wybrany zostaje po restarcie programu.
